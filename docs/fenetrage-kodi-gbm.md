@@ -74,6 +74,29 @@ Kodi prend directement la main sur le nœud DRM : plus de compositeur.
 5. **La CI construit encore `cage`** via `kiosk-closure`, alors que l'image ne
    l'utilise plus : temps de CI et closure à rogner quand ce sera stabilisé.
 
+## Modes d'affichage : le 1080p50 n'est pas sélectionnable (mesuré le 28 nov. 2026)
+
+Sur un TV 4K dont l'EDID expose à la fois `1920x1080` et `1920x1080i`, le kiosque
+reste en 60p ; passer en 50 Hz bute sur la sélection du mode **progressif** :
+
+- `video=HDMI-A-1:1920x1080@50` (extlinux) démarre en **1080i50** : le
+  `drm_mode_match` du noyau ne compare pas le drapeau progressif/entrelacé, et
+  l'entrelacé passe avant le progressif dans la liste.
+- Côté Kodi, `videoscreen.resolution = 29` (`1920x1080p`) ne change que le
+  **format GUI** — le log dit `GUI format 1920x1080, Display 1920x1080i @ 50`.
+  Le réglage « Refresh rate » n'est pas exposé au JSON-RPC
+  (`videoscreen.refreshrate` → « Invalid params ») ; le mode d'affichage suit le
+  mode DRM courant (le paramètre noyau).
+- Le 50 Hz lui-même ne coûte rien : 50,2 flips/s, `kodi.bin` 61,4 % + 5,5 % pour
+  PipeWire, identique au 60p (63,1 % + 6,2 %).
+- Le switch de mode **à chaud** casse : `eglSwapBuffers failed (EGL_BAD_ALLOC)`
+  → SIGABRT (meson GXL / lima, 2026-11-28).
+
+Pour obtenir le 1080p50 : sélectionner le mode progressif dans le `video=` noyau
+(ou par VIC), ou exposer/forcer le mode d'affichage côté Kodi — et traiter le
+crash EGL du changement de mode. Détail des mesures dans les diagnostics de la
+couche privée (N5, 2026-11-28).
+
 ## Revenir à cage (si l'amont corrige le défaut)
 
 État amont au 23 octobre 2026 — aucun correctif n'existe, ni en release ni dans
