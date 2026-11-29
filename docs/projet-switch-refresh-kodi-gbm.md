@@ -94,6 +94,11 @@ n'a de valeur que pour le contenu mixte 50/60.
 
 ## 6. Risques et limites
 
+- **Partagé avec `nixelec-sunxi64`** : le Kodi de `nix-v4l2-request` sert les
+  deux familles. Les patches 0006/0007 touchent GBM/EGL, donc à la fois lima
+  (N5) et panfrost/llvmpipe (H618). La CI de ce dépôt ne fait que l'éval et la
+  closure (pas de matériel) : **tester les deux familles** avant merge, comme
+  pour le patch 0003 (né du panfrost).
 - **Kodi/Mesa** : toucher au chemin de changement de mode est risqué (noir,
   crash, fuite) ; il faut un retour arrière simple (patch désactivable, mode
   fixe conservé).
