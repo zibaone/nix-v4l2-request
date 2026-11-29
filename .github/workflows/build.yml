@@ -218,7 +218,7 @@ jobs:
             fi
             # Nom stable par sortie (hash retiré) + rétention 14 jours : avec un
             # nom unique, chaque run laissait une révision « Forever » de plus.
-            name="h96-kiosk-$(basename "$p" | cut -c34- | tr -d ' ')"
+            name="arm64-kiosk-$(basename "$p" | cut -c34- | tr -d ' ')"
             echo "pin $name -> $p"
             cachix pin "$CACHE" "$name" "$p" --keep-days 14
           done
