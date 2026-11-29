@@ -216,15 +216,11 @@ jobs:
               echo "absent du cache, pin ignoré : $p"
               continue
             fi
-            echo "pin $p"
-            curl -fsS -X POST \
-              -H "Authorization: Bearer $CACHIX_AUTH_TOKEN" \
-              -H 'Content-Type: application/json' \
-              -d "{\"name\":\"h96-kiosk\",\"storePath\":\"$p\",\"artifacts\":[]}" \
-              "https://app.cachix.org/api/v1/cache/${CACHE}/pin" >/dev/null || {
-                echo "échec du pin : $p"
-                exit 1
-              }
+            # Nom stable par sortie (hash retiré) + rétention 14 jours : avec un
+            # nom unique, chaque run laissait une révision « Forever » de plus.
+            name="h96-kiosk-$(basename "$p" | cut -c34- | tr -d ' ')"
+            echo "pin $name -> $p"
+            cachix pin "$CACHE" "$name" "$p" --keep-days 14
           done
 
       - name: Mesures (tailles réelles)
