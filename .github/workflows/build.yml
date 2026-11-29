@@ -50,11 +50,9 @@ jobs:
             max-jobs = 4
             cores = 0
 
-      # Publication vers havenos.cachix.org. Deux secrets sont nécessaires :
-      #   CACHIX_AUTH_TOKEN   — token « read and write » du cache ;
-      #   CACHIX_SIGNING_KEY  — clé de signature côté client (le cache refuse
-      #                         un narinfo non signé : 400 « This cache
-      #                         requires client-side signing »).
+      # Publication vers le cache Cachix géré (`nixelec`). Un seul secret est
+      # nécessaire : CACHIX_AUTH_TOKEN (token « read and write »). La signature
+      # des narinfos est faite côté Cachix, plus de clé cliente à distribuer.
       #
       # `skipPush: true` : l'action ne pousse ni compilateurs ni sources ; le
       # push explicite plus bas ne pousse que les fermetures utiles et vérifie
@@ -67,9 +65,8 @@ jobs:
       - uses: cachix/cachix-action@v17
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
-          name: havenos
+          name: ${{ vars.CACHIX_CACHE || 'nixelec' }}
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-          signingKey: '${{ secrets.CACHIX_SIGNING_KEY }}'
           skipPush: true
 
       - name: Environnement
@@ -138,7 +135,7 @@ jobs:
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          CACHIX_SIGNING_KEY: ${{ secrets.CACHIX_SIGNING_KEY }}
+          CACHE: ${{ vars.CACHIX_CACHE || 'nixelec' }}
         run: |
           set -euo pipefail
           paths=()
@@ -164,7 +161,7 @@ jobs:
             paths+=("$p")
           done < <(nix-store -q --outputs \
             "$(nix eval --raw .#packages.aarch64-linux.ffmpeg-headless-kiosk.drvPath)")
-          cachix push havenos "${paths[@]}"
+          cachix push "$CACHE" "${paths[@]}"
           echo "— contrôle des sorties attendues —"
           ffmpeg_headless_outputs=$(nix-store -q --outputs \
             "$(nix eval --raw .#packages.aarch64-linux.ffmpeg-headless-kiosk.drvPath)")
@@ -175,7 +172,7 @@ jobs:
             $ffmpeg_headless_outputs \
             $(nix path-info .#checks.aarch64-linux.kiosk-closure); do
             h=$(basename "$p" | cut -c1-32)
-            code=$(curl -s -o /dev/null -w '%{http_code}' "https://havenos.cachix.org/$h.narinfo")
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://${CACHE}.cachix.org/$h.narinfo")
             echo "$code  $(basename "$p")"
             test "$code" = "200"
           done
@@ -190,6 +187,7 @@ jobs:
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHE: ${{ vars.CACHIX_CACHE || 'nixelec' }}
         run: |
           set -euo pipefail
           mapfile -t paths < <(
@@ -214,7 +212,7 @@ jobs:
           )
           for p in "${paths[@]}"; do
             [ -n "$p" ] || continue
-            if ! nix store ls --store https://havenos.cachix.org "$p" >/dev/null 2>&1; then
+            if ! nix store ls --store "https://${CACHE}.cachix.org" "$p" >/dev/null 2>&1; then
               echo "absent du cache, pin ignoré : $p"
               continue
             fi
@@ -223,7 +221,7 @@ jobs:
               -H "Authorization: Bearer $CACHIX_AUTH_TOKEN" \
               -H 'Content-Type: application/json' \
               -d "{\"name\":\"h96-kiosk\",\"storePath\":\"$p\",\"artifacts\":[]}" \
-              https://app.cachix.org/api/v1/cache/havenos/pin >/dev/null || {
+              "https://app.cachix.org/api/v1/cache/${CACHE}/pin" >/dev/null || {
                 echo "échec du pin : $p"
                 exit 1
               }
