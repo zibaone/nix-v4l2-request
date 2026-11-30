@@ -13,15 +13,19 @@ toujours pas mesuré (voir le README, § État vérifié).
 
 ### Added
 
-- **Sortie AFBC (`AS01`) compilée dans FFmpeg.** Les deux entrées AFBC de
-  `v4l2_request_capture_pixelformats[]` étaient sous
+- **Sortie AFBC (`AS01`) compilée dans FFmpeg, et mesurée sur la Zero 3.**
+  Les deux entrées AFBC de `v4l2_request_capture_pixelformats[]` étaient sous
   `#if defined(V4L2_PIX_FMT_YUV420_{8,10}_AFBC_16X16_SPLIT)`, fourcc que les
   `linux-headers` de nixpkgs ne définissent pas : le chemin était compilé hors
-  de `libavcodec.so` et le décodeur restait sur P010 linéaire (4K50 Main10 à
-  21,7 img/s). Les valeurs sont désormais définies localement avec l'encodage
-  `v4l2_fourcc()` du noyau. Sélection **opt-in** (`V4L2_REQUEST_AFBC=1`) : un
-  consommateur non AFBC-aware (Kodi 21.3 sans le patch scanout) afficherait des
-  buffers AFBC comme du bruit, donc le défaut ne change aucun chemin existant.
+  de `libavcodec.so` et le décodeur restait sur P010 linéaire. Les valeurs sont
+  désormais définies localement avec l'encodage `v4l2_fourcc()` du noyau, et la
+  sélection cherche l'AFBC dans l'énumération quand il est demandé (le driver
+  liste P010 avant `AS01` pour du Main10). Mesuré : 4K50 HEVC Main10 passe de
+  **20,5 à 62,2 img/s** (3 passes, IRQ `video-codec` +1200 chacune), format
+  négocié `AS01` (surface 17,2 Mo contre 40,4 Mo en P010) ; H.264 1080p et 4K30
+  inchangés (`NV12`, 99,7 / 31,6 img/s). Sélection **opt-in**
+  (`V4L2_REQUEST_AFBC=1`) : Kodi 21.3 n'a pas d'import AFBC, donc le défaut ne
+  change aucun chemin existant.
 - `checks.<system>.afbc-fourcc` : relit `libavcodec.so` et exige `AS01`/`AS12`.
   Un build vert ne prouvait rien — c'est précisément ainsi que le chemin AFBC
   avait disparu sans bruit.

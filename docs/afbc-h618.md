@@ -1,10 +1,10 @@
 # AFBC (AS01) côté userspace — H618 / H616
 
-> **Statut** : correctif **compilé et vérifié dans le binaire**, sélection du
-> format **raisonnée sur le code du driver**, **non mesurée sur carte** (banc
-> injoignable le 2026-11-30 : l'adaptateur Ethernet USB du poste n'est plus sur
-> le bus, `ping 10.99.0.119` = 100 % de perte). Aucun chiffre de cet article
-> n'est une mesure de décodage.
+> **Statut** : correctif **mesuré sur la Zero 3** (noyau 7.3.6 + série média,
+> `system-7-link`). 4K50 HEVC Main10 : **AS01 négocié, 62,2 img/s** contre
+> 20,5 img/s en P010 linéaire — au-dessus des 50 img/s du temps réel.
+> Sélection opt-in (`V4L2_REQUEST_AFBC=1`) ; sans le drapeau, tous les chemins
+> sont inchangés (H.264 mesuré identique).
 
 ## 1. Le symptôme
 
@@ -96,97 +96,135 @@ volontairement limité à `.src_format = V4L2_PIX_FMT_VP9_FRAME`. La doc de reba
 `0425` « cedrus: AFBC H.265 » est **sauté parce que déjà dans la série
 Armbian** : les deux séries sont complémentaires, pas exclusives.
 
-## 5. Pourquoi AS01 serait choisi sans toucher à la logique de sélection
+## 5. Pourquoi AS01 n'est pas choisi tout seul (mesuré)
 
-`cedrus_try_ctrl()` (`V4L2_CID_STATELESS_HEVC_SPS`) renseigne `ctx->bit_depth`
-puis appelle `cedrus_reset_cap_format()`, qui remet `dst_fmt.pixelformat = 0`
-et reprend le **premier** format de capture valide pour la profondeur et le
-codec courants. Les entrées AFBC étant placées avant P010 dans
-`cedrus_formats[]`, `VIDIOC_G_FMT` renvoie `AS01` dès que le SPS 10 bits est
-posé.
-
-`v4l2_request_select_capture_format()` lit d'abord `VIDIOC_G_FMT` et, si le
-format est dans sa table (et autorisé), le réapplique tel quel. Tant que
-`AS01` n'était pas dans la table, ce premier passage échouait et la fonction
-retombait sur l'énumération, où la première entrée connue est P010 — d'où la
-mesure à 21,7 img/s. Une fois l'entrée compilée et autorisée, le premier
-passage réussit et `VIDIOC_S_FMT` est appelé avec `AS01`.
-
-Conséquence : **aucune modification de la logique de sélection n'est
-nécessaire** (hors le drapeau) ; le correctif est bien la définition des fourcc.
-
-## 6. Ce qui est prouvé, et comment
-
-Compilation (x86_64 natif, `nix build .#checks.x86_64-linux.hwconfig` et
-`.#checks.x86_64-linux.afbc-fourcc`) :
+Le commentaire du patch Armbian annonce l'AFBC comme format par défaut (« listed
+before the plain formats »). C'est vrai dans la série Armbian seule, mais **faux
+dans l'arbre du banc** : la série média de nixelec insère P010 *avant* les
+entrées AFBC HEVC. Table relue dans l'`Image` du noyau (7.3.6 + 743 patchs +
+28 patchs média), entrées de 20 octets, dans l'ordre :
 
 ```
-$ lib=/nix/store/q1n7bq77pg5065nnqrabmjfbc7qw8sin-ffmpeg-6.1.6-lib/lib/libavcodec.so.60
-$ grep -a -c AS01 $lib
-3
-$ grep -a -c AS12 $lib
-3
-$ grep -a -c V4L2_REQUEST_AFBC $lib
-1
+S264(src) S265(src) VP8F(src) VP9F(src)
+AS01(VP9,10) AS12(VP9,8) P010(10) SVC1(src) AS01(HEVC,10) AS12(HEVC,8) NV12 ST12
 ```
 
-Contre-épreuve (bibliothèque non patchée) : `grep -aq AS01 ... ; echo $?` →
-`1`, donc le gate `afbc-fourcc` sait échouer.
+`cedrus_reset_cap_format()` prend le **premier** format valide pour la
+profondeur et le codec ; à 10 bits HEVC c'est P010, pas AS01. Vérifié sur la
+carte avec `v4l2-ctl` (même descripteur, sortie S265) :
 
-Le gate `hwconfig` passe toujours (`h264` et `hevc` →
-`pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm`).
+```
+$ v4l2-ctl -d /dev/video0 --set-fmt-video-out=width=3840,height=2160,pixelformat=S265 \
+    --get-fmt-video --list-formats
+        Pixel Format      : 'AS12' (YUV 4:2:0 (AFBC 16x16))
+        Size Image        : 13057056
+    [0]: 'AS12' ... [1]: 'NV12' ...
+```
 
-## 7. Preuve du format négocié (à exécuter sur la carte)
+À 8 bits le driver choisit donc bien l'AFBC (`AS12`), et P010 disparaît de
+l'énumération (il porte `.depth = 10`). À 10 bits, P010 passe devant.
 
-`VIDIOC_G_FMT` + `VIDIOC_S_FMT` sont tracés par le patch lui-même dans
-`v4l2_request_init_context()` :
+Conséquence : `VIDIOC_G_FMT` renvoie P010, et le raccourci « format courant »
+de `v4l2_request_select_capture_format()` réapplique P010. Le correctif
+ci-dessus ne suffit donc pas ; quand `V4L2_REQUEST_AFBC` est posé, la fonction
+parcourt l'énumération et retient la première entrée AFBC connue, avant ce
+raccourci. Le driver ne liste un fourcc AFBC que pour la profondeur et le codec
+courants, donc aucun autre flux ne change de chemin.
+
+## 6. Mesures sur la Zero 3
+
+Banc : noyau `7.3.6` + 743 patchs Armbian + 28 patchs média (`system-7-link`),
+FFmpeg 6.1.6 construit par la CI aarch64 et copié au store de la carte.
+Échantillon `4k_hevc_10b.mp4` : 3840×2160, 50 Hz, 400 images (8 s).
+
+### 6.1 Format réellement négocié
 
 ```
 $ V4L2_REQUEST_AFBC=1 ffmpeg -loglevel debug -hwaccel drm \
     -hwaccel_output_format drm_prime -i /tmp/4k_hevc_10b.mp4 -f null - 2>&1 \
-    | grep -m1 "pixelformat="
-... v4l2_request_init_context: pixelformat=AS01 width=3840 height=2160 ...
+    | grep -m2 -E "selecting AFBC|pixelformat="
+[hevc @ 0xaaaae16742d0] v4l2_request_select_capture_format: selecting AFBC capture format AS01
+[V4L2RequestContext @ 0xffff88353f10] v4l2_request_init_context: pixelformat=AS01 width=3840 height=2160 bytesperline=0 sizeimage=17234976
 ```
 
-(`-hwaccel drm` désigne le type de device : les hwaccels de cette série
-s'appellent `hevc_v4l2request`/… mais ne figurent pas dans la table du binaire
-`ffmpeg(1)`, donc `-hwaccel v4l2request` échoue.)
+Sans le drapeau, même commande :
 
-C'est le format **réellement négocié** (relu après `S_FMT`), pas une déduction
-par le temps. Contre-épreuves : sans `V4L2_REQUEST_AFBC=1` la même ligne
-affiche `P010` ; avec un fichier 8 bits elle affiche `AS12` (ou `NV12` sans le
-drapeau).
+```
+[V4L2RequestContext @ 0xffff98353f10] v4l2_request_init_context: pixelformat=P010 width=3840 height=2160 bytesperline=7680 sizeimage=40435200
+```
 
-Débit, avec corroboration du compteur d'IRQ (les échantillons sont dans
-`/tmp`, un tmpfs qui se vide au reboot) :
+`AS01`, `bytesperline = 0` (surface compressée) et **17 234 976 octets** de
+surface contre **40 435 200** en P010 : la bande passante mémoire par image
+tombe à 43 % — c'est l'effet que le commentaire du driver annonce.
+
+### 6.2 Débit 4K50 Main10
+
+3 passes par mode, `-f null`, compteur d'IRQ `video-codec` relevé autour de
+chaque série :
+
+| mode | format | passes (s) | img/s | IRQ |
+|---|---|---|---|---|
+| linéaire (défaut) | `P010` | 19,655 / 19,505 / 19,501 | 20,4 / 20,5 / 20,5 | +1200 |
+| AFBC (`V4L2_REQUEST_AFBC=1`) | `AS01` | 6,428 / 6,444 / 6,421 | **62,2 / 62,1 / 62,3** | +1200 |
+
+400 images par passe et +400 IRQ par passe dans les deux modes : le compteur
+corrobore bien 400 décodages, pas un pipeline vide.
+
+Référence : **21,7 img/s** en P010 (mesure GStreamer du 30/11). Le même flux en
+P010 via FFmpeg donne 20,5 img/s — même ordre, pipelines différents. En AFBC :
+**62,2 img/s, soit 124 % du temps réel 4K50** (3,0× le linéaire).
+
+### 6.3 Non-régression 8 bits
+
+Même protocole, une passe par mode (échantillons H.264, aucun format AFBC dans
+le driver pour ce codec) :
+
+| échantillon | format (les deux modes) | AFBC=0 | AFBC=1 | IRQ |
+|---|---|---|---|---|
+| 1080p H.264, 300 img | `NV12` | 99,7 img/s | 99,7 img/s | +300 |
+| 4K30 H.264, 240 img | `NV12` | 31,6 img/s | 31,4 img/s | +240 |
+
+Écart nul à 0,6 % près, format identique : le drapeau ne touche pas les flux
+sans AFBC. (Les valeurs absolues diffèrent des 142 / 46,8 img/s du banc
+GStreamer : pipeline FFmpeg + `-f null`, pas le même chemin.)
+
+### 6.4 Compilation
+
+x86_64 natif (`checks.hwconfig` et `checks.afbc-fourcc`) et aarch64 (CI,
+`ffmpeg-only` puis `build`) : `grep -a -c AS01` = 1 à 3 selon l'architecture
+dans `libavcodec.so.60`, `AS12` et `V4L2_REQUEST_AFBC` présents, gate `hwconfig`
+toujours vert (`h264`/`hevc` → `pix_fmt=drm_prime methods=HW_DEVICE_CTX
+device_type=drm`). Contre-épreuve : sur une `libavcodec.so.60` non patchée,
+`grep -aq AS01` sort en `1` — le gate sait échouer.
+
+## 7. Reproduire la mesure
+
+Script prêt à l'emploi : `afbc-rate.sh` (hors dépôt, scratch du banc). Il
+imprime la ligne `pixelformat=` des deux modes, puis trois passes par mode avec
+le delta d'IRQ.
 
 ```sh
-grep -i video-codec /proc/interrupts          # avant
-for i in 1 2 3; do
-  /usr/bin/time -f "%e s" env V4L2_REQUEST_AFBC=1 ffmpeg -loglevel error \
-    -hwaccel drm -hwaccel_output_format drm_prime \
-    -i /tmp/4k_hevc_10b.mp4 -f null -
-done
-grep -i video-codec /proc/interrupts          # après
+nix build --system aarch64-linux --no-link --print-out-paths \
+  .#packages.aarch64-linux.ffmpeg-v4l2request        # depuis le cache CI
+nix copy --no-check-sigs --to ssh://root@<banc> <chemin>-bin
+scp samples/*.mp4 root@<banc>:/tmp/
 ```
 
-Référence à battre : **21,7 img/s** (P010 linéaire, 3 passes, IRQ VE +400).
-Une passe « très rapide » sans progression du compteur d'IRQ est un pipeline qui
-n'a rien décodé.
+`-hwaccel drm` désigne le type de device : les hwaccels de cette série
+s'appellent `hevc_v4l2request`/… mais ne figurent pas dans la table du binaire
+`ffmpeg(1)`, donc `-hwaccel v4l2request` échoue.
 
 ## 8. Réserves
 
-- **Import Kodi** : `layer->planes[0].pitch` vaut 0 pour l'AFBC (le driver le
-  fixe ainsi) et `sw_format` reste `AV_PIX_FMT_NONE`. Un consommateur qui crée
-  un framebuffer DRM doit utiliser le modificateur AFBC, pas la stride
-  linéaire. Kodi 21.3 choisit son plan vidéo sans tenir compte du modificateur
-  (`CDRMUtils::GetVideoPlane()` sans argument `modifier`) : c'est l'objet de
-  xbmc#24422 / #24431, non repris ici. Si le débit progresse mais que l'image
-  est fausse, le correctif est côté Kodi (`docs/fenetrage-kodi-gbm.md`), pas
-  côté décodeur.
-- **Non-régression 8 bits** : garantie par construction tant que
-  `V4L2_REQUEST_AFBC` n'est pas posé (chemin identique). Avec le drapeau, le
-  HEVC 8 bits passerait en `AS12` — c'est le comportement voulu par le driver
-  Armbian, pas un effet de bord, mais il n'est pas mesuré ici.
-- **H.264** : aucun format AFBC (`src_format = HEVC_SLICE`/`VP9_FRAME`
-  seulement), donc 1080p et 4K30 H.264 restent inchangés dans tous les cas.
+- **Import Kodi non testé** : `layer->planes[0].pitch` vaut 0 pour l'AFBC et
+  `sw_format` reste `AV_PIX_FMT_NONE`. Kodi 21.3 choisit son plan vidéo sans
+  tenir compte du modificateur (`CDRMUtils::GetVideoPlane()` sans argument
+  `modifier`, xbmc#24422 / #24431) : un buffer AFBC y serait probablement
+  affiché comme du bruit. C'est pourquoi la sélection est opt-in et que le
+  service kiosque ne doit pas poser `V4L2_REQUEST_AFBC` avant le patch scanout.
+- **HEVC 8 bits avec le drapeau** : passerait en `AS12` (le driver l'énumère
+  pour la profondeur 8). Non mesuré ; c'est le comportement voulu par la série
+  Armbian, mais il suppose le même import AFBC que le 10 bits.
+- **Kodi temps réel** : non remesuré. Les 62,2 img/s sont le décodeur seul
+  (`-f null`) ; le 19 s pour 8 s de Kodi datait du P010 et devrait tomber une
+  fois l'import AFBC fait.
