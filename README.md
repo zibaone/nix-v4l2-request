@@ -178,6 +178,10 @@ Ce qui reste ouvert :
 
 - l'affichage Kodi du VP9 sans lag : fencing VPU↔GPU, voir la spec ;
 - le VP9 10-bit (P010/AFBC, patch 0413) ;
+- le 4K50 HEVC Main10 temps réel : la sortie AFBC (`AS01`) est compilée dans
+  FFmpeg et sélectionnable par `V4L2_REQUEST_AFBC=1`, mais ni le format négocié
+  ni le débit ne sont mesurés sur carte, et l'import AFBC de Kodi reste à faire
+  (voir `docs/afbc-h618.md`) ;
 - les mesures Kodi par codec (les non-régressions ffmpeg sont faites).
 
 ## Provenance, auteurs, licences

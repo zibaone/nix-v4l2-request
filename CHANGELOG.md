@@ -13,6 +13,22 @@ toujours pas mesuré (voir le README, § État vérifié).
 
 ### Added
 
+- **Sortie AFBC (`AS01`) compilée dans FFmpeg.** Les deux entrées AFBC de
+  `v4l2_request_capture_pixelformats[]` étaient sous
+  `#if defined(V4L2_PIX_FMT_YUV420_{8,10}_AFBC_16X16_SPLIT)`, fourcc que les
+  `linux-headers` de nixpkgs ne définissent pas : le chemin était compilé hors
+  de `libavcodec.so` et le décodeur restait sur P010 linéaire (4K50 Main10 à
+  21,7 img/s). Les valeurs sont désormais définies localement avec l'encodage
+  `v4l2_fourcc()` du noyau. Sélection **opt-in** (`V4L2_REQUEST_AFBC=1`) : un
+  consommateur non AFBC-aware (Kodi 21.3 sans le patch scanout) afficherait des
+  buffers AFBC comme du bruit, donc le défaut ne change aucun chemin existant.
+- `checks.<system>.afbc-fourcc` : relit `libavcodec.so` et exige `AS01`/`AS12`.
+  Un build vert ne prouvait rien — c'est précisément ainsi que le chemin AFBC
+  avait disparu sans bruit.
+- `docs/afbc-h618.md` : verrou, correctif, preuve du format négocié
+  (`pixelformat=` en log debug) et protocole de mesure IRQ. État : compilation
+  vérifiée, **mesure carte non faite** (banc injoignable).
+
 - `docs/domaine-alimentation-gpu.md` : le domaine d'alimentation du GPU
   (`sun50i_h6_prcm_ppu`) est un module dans la config sunxi64, et son ordre de
   sonde avec panfrost n'est pas garanti — mesuré : `-110`, pas de
