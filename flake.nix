@@ -122,6 +122,35 @@
         in
         {
           hwconfig = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.hwconfigTest;
+
+          # Le chemin AFBC a déjà été compilé hors du binaire sans que rien ne
+          # le signale : les fourcc `AS01`/`AS12` viennent d'un uapi que les
+          # linux-headers de nixpkgs ne définissent pas, et les entrées de la
+          # table de capture étaient sous `#if defined(...)`. Un build vert ne
+          # prouve donc rien ici — on relit la bibliothèque produite.
+          afbc-fourcc =
+            pkgs.runCommand "check-ffmpeg-afbc-fourcc"
+              {
+                so = pkgs.lib.getLib self.packages.${system}.ffmpeg-v4l2request;
+              }
+              ''
+                found=0
+                for f in $so/lib/libavcodec.so.*; do
+                  [ -f "$f" ] || continue
+                  found=1
+                  for cc in AS01 AS12; do
+                    if ! grep -aq "$cc" "$f"; then
+                      echo "fourcc $cc absent de $f : le chemin AFBC est compilé hors du binaire" >&2
+                      exit 1
+                    fi
+                  done
+                done
+                if [ "$found" = 0 ]; then
+                  echo "aucune libavcodec.so.* dans $so/lib" >&2
+                  exit 1
+                fi
+                touch $out
+              '';
           kiosk-closure = kiosk.buildEnv {
             name = "kiosk-closure";
             paths = with kiosk; [

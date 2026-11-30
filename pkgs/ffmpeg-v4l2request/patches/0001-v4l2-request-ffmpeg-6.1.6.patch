@@ -432,7 +432,7 @@ new file mode 100644
 index 0000000..813c1b3
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1079 @@
+@@ -0,0 +1,1118 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -460,11 +460,28 @@ index 0000000..813c1b3
 +#include <sys/stat.h>
 +#include <sys/sysmacros.h>
 +#include <sys/types.h>
++#include <stdlib.h>
++#include <string.h>
 +#include <unistd.h>
 +
 +#include "decode.h"
 +#include "internal.h"
 +#include "v4l2_request.h"
++/*
++ * AFBC capture formats. The fourccs are defined by the Allwinner media series
++ * in include/uapi/linux/videodev2.h; the linux-headers a distribution ships
++ * often predate them. Guarding the whole AFBC path with #if defined() then
++ * compiles it out silently and leaves the decoder on the linear P010/NV12
++ * output that the driver documents as too slow for 4K. Define the values
++ * locally instead: they use the same v4l2_fourcc() encoding as the kernel, so
++ * they match at runtime and no header version is required.
++ */
++#ifndef V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '0', '1')
++#endif
++#ifndef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '1', '2')
++#endif
 +
 +static const AVClass v4l2_request_context_class = {
 +    .class_name = "V4L2RequestContext",
@@ -628,6 +645,7 @@ index 0000000..813c1b3
 +    enum AVPixelFormat sw_format;
 +    uint32_t drm_format;
 +    uint64_t format_modifier;
++    int afbc;
 +} v4l2_request_capture_pixelformats[] = {
 +    { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
 +    { V4L2_PIX_FMT_SUNXI_TILED_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED },
@@ -639,26 +657,24 @@ index 0000000..813c1b3
 +    { V4L2_PIX_FMT_NV20, AV_PIX_FMT_NONE, DRM_FORMAT_NV20, DRM_FORMAT_MOD_LINEAR },
 +#endif
 +    { V4L2_PIX_FMT_P010, AV_PIX_FMT_P010, DRM_FORMAT_P010, DRM_FORMAT_MOD_LINEAR },
-+#if defined(V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT)
 +    {
 +        .pixelformat = V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
++        .afbc = 1,
 +        .sw_format = AV_PIX_FMT_NONE,
 +        .drm_format = DRM_FORMAT_YUV420_10BIT,
 +        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
 +                                                   AFBC_FORMAT_MOD_SPARSE |
 +                                                   AFBC_FORMAT_MOD_SPLIT),
 +    },
-+#endif
-+#if defined(V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT)
 +    {
 +        .pixelformat = V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
++        .afbc = 1,
 +        .sw_format = AV_PIX_FMT_NONE,
 +        .drm_format = DRM_FORMAT_YUV420_8BIT,
 +        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
 +                                                   AFBC_FORMAT_MOD_SPARSE |
 +                                                   AFBC_FORMAT_MOD_SPLIT),
 +    },
-+#endif
 +};
 +
 +static int v4l2_request_set_drm_descriptor(V4L2RequestDescriptor *req, struct v4l2_format *format)
@@ -906,6 +922,25 @@ index 0000000..813c1b3
 +    return ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
 +}
 +
++/*
++ * AFBC capture is opt-in. The decoder can write AS01/AS12, but a consumer that
++ * is not AFBC-aware -- Kodi 21.3 without the DRM PRIME scanout patch -- shows
++ * garbage for those buffers. Default off keeps every existing path identical;
++ * set V4L2_REQUEST_AFBC=1 to let the capture format selection prefer AFBC.
++ */
++static int v4l2_request_afbc_enabled(void)
++{
++    const char *env = getenv("V4L2_REQUEST_AFBC");
++
++    return env && env[0] && strcmp(env, "0");
++}
++
++static int v4l2_request_format_allowed(int index)
++{
++    return !v4l2_request_capture_pixelformats[index].afbc ||
++           v4l2_request_afbc_enabled();
++}
++
 +static int v4l2_request_select_capture_format(AVCodecContext *avctx)
 +{
 +    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
@@ -929,12 +964,16 @@ index 0000000..813c1b3
 +    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(type) ? format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
 +
 +    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (!v4l2_request_format_allowed(i))
++            continue;
 +        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
 +            return v4l2_request_set_format(avctx, type, pixelformat, 0);
 +    }
 +
 +    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
 +        for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++            if (!v4l2_request_format_allowed(i))
++                continue;
 +            if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
 +                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0);
 +        }
