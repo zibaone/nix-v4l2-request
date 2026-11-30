@@ -1,10 +1,10 @@
 # Kodi 21.3 et les buffers AFBC (AS01) — backport xbmc#24431
 
-> **Statut** : patch commité, CI aarch64 verte, **mesuré sur la Zero 3**.
-> Le décodeur et la lecture suivent — 4K50 Main10 en **8,6 à 9,0 s** pour 8 s de
-> contenu (400/400 images décodées) contre **16,7 à 17,3 s** en P010 — mais
-> **aucune image n'est affichée** : ni plan DRM vidéo, ni import EGL du
-> modificateur AFBC sur ce noyau. Détail et preuves en §4 et §5.
+> **Statut** : patch commité, CI aarch64 verte (run **46503798497**), **mesuré sur
+> la Zero 3**. Le décodeur et la lecture suivent — 4K50 Main10 en **8,6 à 9,0 s**
+> pour 8 s de contenu (400/400 images décodées) contre **16,7 à 17,3 s** en
+> P010 — mais **aucune image n'est affichée** : ni plan DRM vidéo, ni import EGL
+> du modificateur AFBC sur ce noyau. Détail et preuves en §4 et §5.
 
 ## 1. Ce que le patch change
 
@@ -152,6 +152,18 @@ Lecture :
   consommateur AFBC dans le noyau et dans le GPU.
 
 ## 5. Ce qui reste à faire pour afficher l'image
+
+Builds et CI (2026-11-30) :
+
+- x86_64 natif : `nix build .#kodi` vert, le binaire porte `FindGuiPlane` et
+  `FindVideoPlane(j,m)`.
+- aarch64 : run **46503798497** (workflow `build.yml`, `workflow_dispatch` sur
+  `feat/h618-afbc-kodi`), 74 min, `build-aarch64` et `gate-x86_64` verts ;
+  `kodi` (`ywwmgms00pv5v9pv93709qjdc7ylgsbb`) et `kodi-kiosk` poussés au cache
+  `nixelec`, narinfo 200. Le binaire aarch64 du cache contient les mêmes
+  marqueurs. La mesure ci-dessus a utilisé `fl80jdnd…` (run 46488098256), dont
+  la source patchée est identique octet pour octet — seule la prose de l'en-tête
+  du patch 0006 a changé entre les deux.
 
 1. **Côté noyau** (le vrai verrou) : rebaser
    `drm-sun4i-de3-Implement-AFBC-support.patch` sur le driver de plans 7.x,
