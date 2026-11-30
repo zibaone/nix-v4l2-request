@@ -179,8 +179,11 @@ n'a rien décodé.
 - **Import Kodi** : `layer->planes[0].pitch` vaut 0 pour l'AFBC (le driver le
   fixe ainsi) et `sw_format` reste `AV_PIX_FMT_NONE`. Un consommateur qui crée
   un framebuffer DRM doit utiliser le modificateur AFBC, pas la stride
-  linéaire. Si le débit progresse mais que l'image est fausse, le correctif est
-  côté Kodi (`docs/fenetrage-kodi-gbm.md`), pas côté décodeur.
+  linéaire. Kodi 21.3 choisit son plan vidéo sans tenir compte du modificateur
+  (`CDRMUtils::GetVideoPlane()` sans argument `modifier`) : c'est l'objet de
+  xbmc#24422 / #24431, non repris ici. Si le débit progresse mais que l'image
+  est fausse, le correctif est côté Kodi (`docs/fenetrage-kodi-gbm.md`), pas
+  côté décodeur.
 - **Non-régression 8 bits** : garantie par construction tant que
   `V4L2_REQUEST_AFBC` n'est pas posé (chemin identique). Avec le drapeau, le
   HEVC 8 bits passerait en `AS12` — c'est le comportement voulu par le driver
