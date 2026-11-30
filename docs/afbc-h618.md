@@ -256,7 +256,8 @@ framebuffer de l'offset.
 
 Adaptation Omega (C++17, master est en C++20) : `GetRangePropertyLimits()`
 rend un `std::array<uint64_t, 2>` au lieu d'un `std::span`. Le reste des hunks
-s'applique tel quel (une ligne de décalage dans `RendererDRMPRIME.cpp`).
+s'applique tel quel (le 0007 avec une ligne de décalage dans
+`DVDVideoCodec.h`).
 
 Les deux patches sont gardés par des `grep` dans `pkgs/kodi/default.nix` :
 `FindVideoPlane(format, modifier)` dans `Create()`, `std::array` dans
