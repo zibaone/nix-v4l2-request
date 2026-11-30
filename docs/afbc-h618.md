@@ -216,11 +216,12 @@ s'appellent `hevc_v4l2request`/… mais ne figurent pas dans la table du binaire
 
 ## 8. Réserves
 
-- **Import Kodi** : le backport de la sélection de plan est dans le dépôt
-  (§9), mais le noyau du banc n'annonce pas de plan AFBC — voir §9.3. Le
-  service kiosque ne doit donc pas poser `V4L2_REQUEST_AFBC` : `layer->planes[0].pitch`
-  vaut 0 pour l'AFBC et `sw_format` reste `AV_PIX_FMT_NONE`, ce qui ne peut
-  s'afficher qu'en passant par un plan qui décode l'AFBC.
+- **Import Kodi** : le backport de la sélection de plan est dans le dépôt et
+  mesuré (§9) — le décodeur AFBC fait tenir la lecture au temps réel, mais
+  **l'image n'est pas affichée** : le noyau du banc n'expose aucun plan vidéo
+  (6 plans RGB, `LINEAR` seul) et EGL refuse le modificateur AFBC. Le service
+  kiosque ne doit donc pas poser `V4L2_REQUEST_AFBC` : on échangerait une image
+  correcte et lente contre un écran noir rapide.
 - **HEVC 8 bits avec le drapeau** : passerait en `AS12` (le driver l'énumère
   pour la profondeur 8). Non mesuré ; c'est le comportement voulu par la série
   Armbian, mais il suppose le même import AFBC que le 10 bits.
@@ -289,12 +290,20 @@ patch 6.12 sur le driver de plans 7.x) — hors périmètre de ce dépôt.
 
 ### 9.4 Mesure
 
-Protocole : `kodi-afbc.sh` (scratch du banc) lance Kodi avec
-`--windowing=gbm --standalone --debug`, `HOME=/tmp/kodihome`,
-`V4L2_REQUEST_AFBC=0|1` et `videoplayer.useprimerenderer=0|1`, puis relève
-l'horodatage `VideoPlayer::OpenFile` → `VideoPlayer: eof` (même méthode que la
-référence « 19 s pour 8 s »), le delta d'IRQ `video-codec` et `CmaFree`.
+Protocole et commandes : `docs/afbc-kodi.md` §3 (Kodi piloté par JSON-RPC,
+`V4L2_REQUEST_AFBC=0|1`, capture d'écran par `Input.ExecuteAction`). Mesuré le
+2026-11-30 sur la Zero 3, `4k_hevc_10b.mp4` (8 s, 400 images) :
 
-État : **non mesuré** — le lien du banc est tombé le 2026-11-30 à 18:18:47
-(`r8152 … carrier off`), la carte n'est plus joignable depuis. Les chiffres
-ci-dessus (AS01, 62,2 img/s) restent ceux du décodeur seul.
+| passe | durée pour 8 s | IRQ `video-codec` | image |
+|---|---|---|---|
+| P010, GLES (3 passes) | 16,82 / 17,32 / 16,69 s | +288 | mire correcte |
+| `AS01`, GLES (3 passes) | **8,67 / 8,95 / 8,64 s** | **+400** | écran noir |
+| `AS01`, rendu direct | 8,64 s | +400 | écran noir |
+
+Le décodeur n'est plus le facteur limitant : 400 IRQ pour 400 images et une
+lecture au temps réel. Mais **aucune image** : `CEGLImage` refuse
+`(ARM_BLOCK_SIZE=16x16, MODE=SPLIT|SPARSE)` pour `YU10`, et il n'y a de toute
+façon aucun plan vidéo (`FindVideoPlane` échoue dès l'init sur `NV12` linéaire,
+les six plans du device étant RGB seulement) — voir `docs/afbc-kodi.md` §2 et
+§4. La valeur « 19 s » de la référence est confirmée en ordre de grandeur
+(16,7-17,3 s avec cette méthode).

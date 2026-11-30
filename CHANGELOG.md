@@ -21,9 +21,11 @@ toujours pas mesuré (voir le README, § État vérifié).
   commits de la PR sont repris (`0006`, `0007`), adaptés à C++17
   (`std::array` au lieu de `std::span`) et gardés par des `grep` de
   `postPatch`. Construit en x86_64 natif et en CI aarch64.
-  **Non mesuré en lecture** : le noyau 7.3 du banc n'annonce aucun plan AFBC
-  (`sun8i_layer_modifiers[] = { LINEAR }`), le patch 6.12 d'affichage AFBC
-  n'ayant pas suivi la réécriture DE33 — voir `docs/afbc-h618.md` §9.3.
+  **Mesuré sur la Zero 3** : lecture 4K50 Main10 en 8,6-9,0 s pour 8 s de
+  contenu (400/400 images décodées, IRQ +400) contre 16,7-17,3 s en P010 ; mais
+  **aucune image affichée** — aucun plan vidéo sur ce noyau (6 plans RGB,
+  `LINEAR` seul) et EGL refuse le modificateur AFBC pour `YU10`. Voir
+  `docs/afbc-kodi.md`.
 - **Sortie AFBC (`AS01`) compilée dans FFmpeg, et mesurée sur la Zero 3.**
   Les deux entrées AFBC de `v4l2_request_capture_pixelformats[]` étaient sous
   `#if defined(V4L2_PIX_FMT_YUV420_{8,10}_AFBC_16X16_SPLIT)`, fourcc que les
