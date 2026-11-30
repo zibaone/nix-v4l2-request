@@ -72,12 +72,12 @@ le lien direct rétabli (dnsmasq « shared » de NetworkManager, bail en
 cd ~/src/nix-v4l2-request
 # 1. kodi patché, depuis le cache CI, vers le store de la carte
 nix copy --from https://nixelec.cachix.org \
-  /nix/store/fl80jdndpn1m4kbprais266sclfy61nz-kodi-21.3 \
+  /nix/store/ywwmgms00pv5v9pv93709qjdc7ylgsbb-kodi-21.3 \
   --to ssh://root@10.42.0.65
 # 2. échantillons (le /tmp de la carte est un tmpfs)
 scp ~/.hermes/profiles/havenos/cache/scratch/h618-l0/samples/*.mp4 root@10.42.0.65:/tmp/
 # 3. trois passes : référence P010, puis AFBC en rendu direct et en GLES
-K=fl80jdndpn1m4kbprais266sclfy61nz-kodi-21.3
+K=ywwmgms00pv5v9pv93709qjdc7ylgsbb-kodi-21.3
 S=~/.hermes/profiles/havenos/cache/scratch/h618-l0/kodi-afbc.sh
 KODI=/nix/store/$K MODE=p010 REND=direct $S
 KODI=/nix/store/$K MODE=afbc REND=direct $S
