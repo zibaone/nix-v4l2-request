@@ -13,6 +13,17 @@ toujours pas mesuré (voir le README, § État vérifié).
 
 ### Added
 
+- **Kodi 21.3 : sélection de plan DRM sur (format, modificateur)** — backport
+  de xbmc/xbmc#24431 « Dynamic Selection of DRM planes with GBM » (fusion
+  `bf45dda5`, 2024-10-09), absent de tous les tags 21.x. `CDRMUtils` figeait
+  le plan vidéo sur NV12 linéaire à l'initialisation ; un buffer AFBC (`AS01`
+  + `DRM_FORMAT_MOD_ARM_AFBC`) était donc refusé par le rendu direct. Les deux
+  commits de la PR sont repris (`0006`, `0007`), adaptés à C++17
+  (`std::array` au lieu de `std::span`) et gardés par des `grep` de
+  `postPatch`. Construit en x86_64 natif et en CI aarch64.
+  **Non mesuré en lecture** : le noyau 7.3 du banc n'annonce aucun plan AFBC
+  (`sun8i_layer_modifiers[] = { LINEAR }`), le patch 6.12 d'affichage AFBC
+  n'ayant pas suivi la réécriture DE33 — voir `docs/afbc-h618.md` §9.3.
 - **Sortie AFBC (`AS01`) compilée dans FFmpeg, et mesurée sur la Zero 3.**
   Les deux entrées AFBC de `v4l2_request_capture_pixelformats[]` étaient sous
   `#if defined(V4L2_PIX_FMT_YUV420_{8,10}_AFBC_16X16_SPLIT)`, fourcc que les

@@ -216,15 +216,85 @@ s'appellent `hevc_v4l2request`/… mais ne figurent pas dans la table du binaire
 
 ## 8. Réserves
 
-- **Import Kodi non testé** : `layer->planes[0].pitch` vaut 0 pour l'AFBC et
-  `sw_format` reste `AV_PIX_FMT_NONE`. Kodi 21.3 choisit son plan vidéo sans
-  tenir compte du modificateur (`CDRMUtils::GetVideoPlane()` sans argument
-  `modifier`, xbmc#24422 / #24431) : un buffer AFBC y serait probablement
-  affiché comme du bruit. C'est pourquoi la sélection est opt-in et que le
-  service kiosque ne doit pas poser `V4L2_REQUEST_AFBC` avant le patch scanout.
+- **Import Kodi** : le backport de la sélection de plan est dans le dépôt
+  (§9), mais le noyau du banc n'annonce pas de plan AFBC — voir §9.3. Le
+  service kiosque ne doit donc pas poser `V4L2_REQUEST_AFBC` : `layer->planes[0].pitch`
+  vaut 0 pour l'AFBC et `sw_format` reste `AV_PIX_FMT_NONE`, ce qui ne peut
+  s'afficher qu'en passant par un plan qui décode l'AFBC.
 - **HEVC 8 bits avec le drapeau** : passerait en `AS12` (le driver l'énumère
   pour la profondeur 8). Non mesuré ; c'est le comportement voulu par la série
   Armbian, mais il suppose le même import AFBC que le 10 bits.
 - **Kodi temps réel** : non remesuré. Les 62,2 img/s sont le décodeur seul
   (`-f null`) ; le 19 s pour 8 s de Kodi datait du P010 et devrait tomber une
-  fois l'import AFBC fait.
+  fois l'import AFBC fait — si le plan peut le porter (§9.3).
+
+## 9. Kodi 21.3 : backport de la sélection de plan (xbmc#24431)
+
+### 9.1 Ce qui manquait
+
+`CDRMUtils::FindPlanes()` (Omega) choisit le plan vidéo **une seule fois**, à
+l'initialisation, sur `NV12` linéaire. `CRendererDRMPRIME::Create()` se
+contente ensuite de vérifier que **ce** plan accepte le couple
+(format, modificateur) du buffer importé. Un buffer AFBC (`AS01`,
+`DRM_FORMAT_MOD_ARM_AFBC(16x16 | SPARSE | SPLIT)`) est donc refusé, et le rendu
+direct abandonne au lieu de chercher un autre plan.
+
+### 9.2 Le patch
+
+`pkgs/kodi/patches/0006-gbm-dynamic-plane-selection.patch` et
+`0007-drmprime-crop-offsets.patch` : backport de la PR xbmc/xbmc#24431
+« Dynamic Selection of DRM planes with GBM », fusion
+`bf45dda56f7db137303db478073c25e5e0a99cbb` (2024-10-09). Aucun tag 21.x ne la
+contient — c'est un backport, pas une montée de version.
+
+Le 0006 sépare `FindGuiPlane()` (qui choisit aussi le CRTC) de
+`FindVideoPlane(format, modifier)`, refaite à chaque nouveau format, et
+réordonne les `zpos` quand la propriété existe et n'est pas immuable. Le 0007
+porte `AVFrame::crop_left/crop_top` sur `SRC_X`/`SRC_Y` et agrandit le
+framebuffer de l'offset.
+
+Adaptation Omega (C++17, master est en C++20) : `GetRangePropertyLimits()`
+rend un `std::array<uint64_t, 2>` au lieu d'un `std::span`. Le reste des hunks
+s'applique tel quel (une ligne de décalage dans `RendererDRMPRIME.cpp`).
+
+Les deux patches sont gardés par des `grep` dans `pkgs/kodi/default.nix` :
+`FindVideoPlane(format, modifier)` dans `Create()`, `std::array` dans
+`DRMObject.h`, `FindGuiPlane` dans `DRMUtils.h`, `m_xOffset` et
+`buffer->GetXOffset() << 16`. Un patch qui ne s'appliquerait qu'à moitié
+laisserait l'ancien `FindPlanes` en place et compilerait sans bruit.
+
+### 9.3 Ce que le noyau doit annoncer — et n'annonce pas en 7.3
+
+Pour que le rendu direct pose un buffer AFBC, il faut qu'un plan DRM annonce
+le modificateur AFBC pour `DRM_FORMAT_YUV420_10BIT`. Dans l'arbre 7.3.6 du
+banc, les deux familles de plans (UI et VI) n'annoncent que le linéaire :
+
+```
+drivers/gpu/drm/sun4i/sun8i_ui_layer.c:243  sun8i_layer_modifiers[] = { LINEAR, INVALID }
+drivers/gpu/drm/sun4i/sun8i_vi_layer.c:383  sun8i_layer_modifiers[] = { LINEAR, INVALID }
+```
+
+Le support AFBC d'affichage existe pourtant : `drm-sun4i-de3-Implement-AFBC-support.patch`
+(Jernej Skrabec, `sun50i_afbc.c`, 250 lignes) est dans l'archive `sunxi-6.12`
+de nixbian. Il n'a pas suivi la réécriture DE33 de la série 7.x
+(`drm/sun4i: Add planes driver`, `sun50i_planes.c`) : la série Armbian
+`sunxi-7.3` (20 fichiers `patches.drm`) n'en contient aucune trace, et le
+`sun50i_planes.c` de 7.3 ne crée aucune propriété `IN_FORMATS`.
+
+Conséquence : `CDRMPlane::FindModifiers()` ne remplit pas de modificateur pour
+`YUV420_10BIT`, `FindVideoPlane()` refuse le couple et Kodi journalise
+`CDRMUtils::FindVideoPlane - Can not find a Video Plane plane for format …`.
+Faire afficher l'AFBC par un plan demande donc un patch noyau (rebaser le
+patch 6.12 sur le driver de plans 7.x) — hors périmètre de ce dépôt.
+
+### 9.4 Mesure
+
+Protocole : `kodi-afbc.sh` (scratch du banc) lance Kodi avec
+`--windowing=gbm --standalone --debug`, `HOME=/tmp/kodihome`,
+`V4L2_REQUEST_AFBC=0|1` et `videoplayer.useprimerenderer=0|1`, puis relève
+l'horodatage `VideoPlayer::OpenFile` → `VideoPlayer: eof` (même méthode que la
+référence « 19 s pour 8 s »), le delta d'IRQ `video-codec` et `CmaFree`.
+
+État : **non mesuré** — le lien du banc est tombé le 2026-11-30 à 18:18:47
+(`r8152 … carrier off`), la carte n'est plus joignable depuis. Les chiffres
+ci-dessus (AS01, 62,2 img/s) restent ceux du décodeur seul.
