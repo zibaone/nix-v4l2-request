@@ -1,0 +1,104 @@
+Offsets de crop des trames AFBC portés sur le plan vidéo — backport xbmc#24431 (2/2).
+
+Second commit de la PR xbmc/xbmc#24431 (commit amont ca63e568
+« VideoLayerBridgeDRMPRIME: Use crop fields to render the picture offsets »),
+même fusion upstream : bf45dda56f7db137303db478073c25e5e0a99cbb (2024-10-09).
+
+Pourquoi : avec l'AFBC, le décodeur matériel peut produire une image dont
+l'origine visible n'est pas (0,0). L'offset s'applique après décompression :
+seules les propriétés SRC_X/SRC_Y du plan peuvent le représenter. Kodi 21.3 les
+force à 0 et construit le framebuffer avec la seule taille visible — un décalage
+non nul décale ou rogne l'image.
+
+Ce que fait le correctif : ajoute `m_xOffset`/`m_yOffset` à `VideoPicture`, les
+alimente depuis `AVFrame::crop_left`/`crop_top`, agrandit le framebuffer de
+l'offset et pose SRC_X/SRC_Y en conséquence.
+
+Adapté pour Omega : un seul hunk (`DVDVideoCodec.h`) s'applique avec une ligne
+de décalage ; rien d'autre à changer. `AVFrame::crop_left`/`crop_top` existent
+dans le FFmpeg 6.1.6 du dépôt, mais le hwaccel v4l2-request ne les renseigne
+pas (aucun `crop` dans `pkgs/ffmpeg-v4l2request/patches/`) : les offsets sont
+donc nuls aujourd'hui, et le patch ne change le rendu que si le décodeur en
+signale un.
+
+diff --git a/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h b/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h
+index b83ee8c..dca6e82 100644
+--- a/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h
+@@ -54,6 +54,8 @@ public:
+   virtual const VideoPicture& GetPicture() const { return m_picture; }
+   virtual uint32_t GetWidth() const { return GetPicture().iWidth; }
+   virtual uint32_t GetHeight() const { return GetPicture().iHeight; }
++  virtual uint32_t GetXOffset() const { return GetPicture().m_xOffset; }
++  virtual uint32_t GetYOffset() const { return GetPicture().m_yOffset; }
+ 
+   virtual AVDRMFrameDescriptor* GetDescriptor() const = 0;
+   virtual bool IsValid() const { return true; }
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp
+index d8554d3..ec99b24 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp
+@@ -58,6 +58,8 @@ void VideoPicture::Reset()
+ 
+   iWidth = 0;
+   iHeight = 0;
++  m_xOffset = 0;
++  m_yOffset = 0;
+   iDisplayWidth = 0;
+   iDisplayHeight = 0;
+ }
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h
+index adb8b51..f3a2069 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h
+@@ -76,6 +76,8 @@ public:
+ 
+   unsigned int iWidth;
+   unsigned int iHeight;
++  unsigned int m_xOffset{0};
++  unsigned int m_yOffset{0};
+   unsigned int iDisplayWidth;           //< width of the picture without black bars
+   unsigned int iDisplayHeight;          //< height of the picture without black bars
+ 
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+index eb2943b..0d40704 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -505,6 +505,8 @@ void CDVDVideoCodecDRMPRIME::SetPictureParams(VideoPicture* pVideoPicture)
+ {
+   pVideoPicture->iWidth = m_pFrame->width;
+   pVideoPicture->iHeight = m_pFrame->height;
++  pVideoPicture->m_xOffset = m_pFrame->crop_left;
++  pVideoPicture->m_yOffset = m_pFrame->crop_top;
+ 
+   double aspect_ratio = 0;
+   AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+index 34d1ab6..33db29b 100644
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -118,9 +118,10 @@ bool CVideoLayerBridgeDRMPRIME::Map(CVideoBufferDRMPRIME* buffer)
+     flags = DRM_MODE_FB_MODIFIERS;
+ 
+   // add the video frame FB
+-  ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(), buffer->GetWidth(),
+-                                   buffer->GetHeight(), layer->format, handles, pitches, offsets,
+-                                   modifier, &buffer->m_fb_id, flags);
++  ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(),
++                                   buffer->GetWidth() + buffer->GetXOffset(),
++                                   buffer->GetHeight() + buffer->GetYOffset(), layer->format,
++                                   handles, pitches, offsets, modifier, &buffer->m_fb_id, flags);
+   if (ret < 0)
+   {
+     CLog::Log(LOGERROR, "CVideoLayerBridgeDRMPRIME::{} - failed to add fb {}, ret = {}",
+@@ -188,8 +189,8 @@ void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer, cons
+   auto plane = m_DRM->GetVideoPlane();
+   m_DRM->AddProperty(plane, "FB_ID", buffer->m_fb_id);
+   m_DRM->AddProperty(plane, "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+-  m_DRM->AddProperty(plane, "SRC_X", 0);
+-  m_DRM->AddProperty(plane, "SRC_Y", 0);
++  m_DRM->AddProperty(plane, "SRC_X", buffer->GetXOffset() << 16);
++  m_DRM->AddProperty(plane, "SRC_Y", buffer->GetYOffset() << 16);
+   m_DRM->AddProperty(plane, "SRC_W", buffer->GetWidth() << 16);
+   m_DRM->AddProperty(plane, "SRC_H", buffer->GetHeight() << 16);
+   m_DRM->AddProperty(plane, "CRTC_X", static_cast<int32_t>(destRect.x1) & ~1);

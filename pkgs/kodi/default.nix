@@ -27,6 +27,12 @@
 #    (DMA_BUF_SYNC_READ) — l'ordre passe ensuite par `dma_resv` côté noyau
 #    (patch cedrus), et `NeedBuffer()` n'a plus à retenir les buffers sur une
 #    fence EGL que panfrost ne signale pas pour les imports DRM PRIME.
+#  - sélection dynamique du plan DRM sur (format, modificateur) (0006) et
+#    offsets de crop AFBC (0007) : backport de xbmc#24431 (merge
+#    bf45dda5, 2024-10-09), absent de tous les tags 21.x. Sans lui, le plan
+#    vidéo est figé sur NV12 linéaire à l'initialisation et un buffer AFBC
+#    (`AS01` + DRM_FORMAT_MOD_ARM_AFBC) est refusé par le rendu direct —
+#    voir docs/afbc-h618.md.
 #
 # Sur 21.3 + la série ffmpeg 6.0/6.1 (device_type = DRM) le comportement est
 # identique SANS le patch 0001 ; il est là pour la variante ffmpeg 7+, où le
@@ -57,6 +63,8 @@ in
       ./patches/0003-gbm-async-fence-disable-env.patch
       ./patches/0004-renderer-configure-timeout.patch
       ./patches/0005-drmprime-import-sync-file.patch
+      ./patches/0006-gbm-dynamic-plane-selection.patch
+      ./patches/0007-drmprime-crop-offsets.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -85,6 +93,27 @@ in
       grep -q 'DMA_BUF_IOCTL_IMPORT_SYNC_FILE' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
         || { echo "0005 : l'import de la fence GPU dans le dma-buf est absent" >&2; exit 1; }
+
+      # Le 0006 change la signature de la sélection de plan. S'il s'appliquait
+      # partiellement, la compilation passerait (l'ancien FindPlanes resterait
+      # en place) et le plan vidéo serait toujours choisi sans modificateur :
+      # les trois marqueurs doivent être présents ensemble.
+      grep -q 'FindVideoPlane(format, modifier)' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        || { echo "0006 : Create() ne demande pas le plan pour (format, modifier)" >&2; exit 1; }
+      grep -q 'std::optional<std::array<uint64_t, 2>> GetRangePropertyLimits' \
+        xbmc/windowing/gbm/drm/DRMObject.h \
+        || { echo "0006 : GetRangePropertyLimits n'est pas adapté à C++17 (std::array)" >&2; exit 1; }
+      grep -q 'bool FindGuiPlane()' xbmc/windowing/gbm/drm/DRMUtils.h \
+        || { echo "0006 : FindGuiPlane est absent de DRMUtils.h" >&2; exit 1; }
+
+      # Le 0007 alimente les offsets de crop : sans les deux champs, le
+      # framebuffer garderait la taille visible et l'offset serait perdu.
+      grep -q 'm_xOffset' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h \
+        || { echo "0007 : VideoPicture n'a pas m_xOffset" >&2; exit 1; }
+      grep -q 'buffer->GetXOffset() << 16' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        || { echo "0007 : SRC_X ne porte pas l'offset de crop" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
