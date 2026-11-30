@@ -432,7 +432,7 @@ new file mode 100644
 index 0000000..813c1b3
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1118 @@
+@@ -0,0 +1,1148 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -962,6 +962,36 @@ index 0000000..813c1b3
 +    }
 +
 +    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(type) ? format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
++
++    /*
++     * The driver's current capture format is the linear one for 10-bit HEVC:
++     * the cedrus media series lists P010 before the HEVC AFBC entries, so
++     * VIDIOC_G_FMT returns P010 even though AS01 is offered (measured on the
++     * H618: P010 for Main10, AS12 for 8-bit). When AFBC is requested, scan the
++     * enumeration first; the driver only lists an AFBC fourcc for a matching
++     * depth and codec, so no other stream changes path.
++     */
++    if (v4l2_request_afbc_enabled()) {
++        struct v4l2_fmtdesc afbc_fmtdesc = {
++            .index = 0,
++            .type = type,
++        };
++
++        while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
++            for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++                if (!v4l2_request_capture_pixelformats[i].afbc)
++                    continue;
++                if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
++                    continue;
++
++                av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
++                       av_fourcc2str(afbc_fmtdesc.pixelformat));
++                return v4l2_request_set_format(avctx, type, afbc_fmtdesc.pixelformat, 0);
++            }
++
++            afbc_fmtdesc.index++;
++        }
++    }
 +
 +    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
 +        if (!v4l2_request_format_allowed(i))
