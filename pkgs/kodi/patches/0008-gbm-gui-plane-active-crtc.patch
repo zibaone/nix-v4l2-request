@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Date: Tue, 2 Dec 2026 18:55:00 +0100
+Subject: [PATCH] gbm: choisir le plan GUI sur le CRTC qui pilote le connecteur
+
+`FindGuiPlane()` (patch 0006, backport de xbmc#24431) collecte, tous CRTC
+confondus, le plan de plus haut identifiant qui ne supporte pas NV12, puis
+adopte le CRTC de ce plan. Le commentaire d'origine l'explique : « prefer the
+highest id number because they are listed on top where zpos is not available ».
+C'est vrai sur un SoC ou tous les CRTC sont reliés à une sortie.
+
+Sur H616 il y a deux moteurs d'affichage (DE33 mixer 0 et mixer 1) et un seul
+est relié à l'HDMI. Mesure sur OrangePi Zero 3, 2026-12-02 :
+
+  CRTC 49 (mixer 0) actif 3840x2160 ; connecteur HDMI-A -> encodeur 67 -> crtc 49
+  CRTC 66 (mixer 1) inactif, aucun connecteur
+  plan 45 (mixer 0) et plan 62 (mixer 1) tous deux RGB ; 62 a l'identifiant
+  le plus élevé, donc Kodi choisit 62 et bascule sur crtc 66.
+
+Conséquence : le GUI est composé sur un CRTC qui n'alimente rien — aucune
+image à l'écran, et des `flip_done timed out` côté noyau puisque ce CRTC n'a
+pas de source de vblank. C'est aussi ce qui empêchait le plan vidéo AFBC
+(canal 0, donc mixer 0) d'être utilisable : `FindVideoPlane()` contraint au
+CRTC du plan GUI, qui était le mauvais.
+
+Le correctif restreint la recherche au CRTC que l'encodeur du connecteur
+utilise réellement, quand il est connu. Aucun effet sur les SoC où le CRTC
+choisi est déjà celui du connecteur.
+
+diff --git a/xbmc/windowing/gbm/drm/DRMUtils.cpp b/xbmc/windowing/gbm/drm/DRMUtils.cpp
+--- a/xbmc/windowing/gbm/drm/DRMUtils.cpp
++++ b/xbmc/windowing/gbm/drm/DRMUtils.cpp
+@@ -198,6 +198,17 @@
+     if (!(m_encoder->GetPossibleCrtcs() & (1 << crtc_offset)))
+       continue;
+ 
++    /* Ne retenir que le CRTC qui pilote reellement le connecteur. Sur les SoC
++     * ou plusieurs mixers partagent possible_crtcs (H616 : deux moteurs
++     * d'affichage, un seul relie a l'HDMI), la preference pour l'identifiant
++     * de plan le plus eleve conduit a un plan appartenant a un CRTC sans
++     * sortie : l'image n'apparait jamais et les flips expirent cote noyau
++     * (mesure du 2026-12-02 sur OrangePi Zero 3 : plan 62/crtc 66 choisis,
++     * alors que l'HDMI est sur le crtc 49 et que le seul canal AFBC y est). */
++    if (m_encoder->GetCrtcId() &&
++        m_crtcs[crtc_offset]->GetCrtcId() != m_encoder->GetCrtcId())
++      continue;
++
+     for (auto& plane : m_planes)
+     {
+       if (!(plane.get()->GetPossibleCrtcs() & (1 << crtc_offset)))

@@ -65,6 +65,7 @@ in
       ./patches/0005-drmprime-import-sync-file.patch
       ./patches/0006-gbm-dynamic-plane-selection.patch
       ./patches/0007-drmprime-crop-offsets.patch
+      ./patches/0008-gbm-gui-plane-active-crtc.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -114,6 +115,13 @@ in
       grep -q 'buffer->GetXOffset() << 16' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0007 : SRC_X ne porte pas l'offset de crop" >&2; exit 1; }
+
+      # Le 0008 restreint la recherche du plan GUI au CRTC du connecteur. Sans
+      # lui la compilation passe et Kodi continue de choisir un plan d'un CRTC
+      # sans sortie sur les SoC a deux moteurs d'affichage (H616).
+      grep -q 'm_crtcs\[crtc_offset\]->GetCrtcId() != m_encoder->GetCrtcId()' \
+        xbmc/windowing/gbm/drm/DRMUtils.cpp \
+        || { echo "0008 : FindGuiPlane ne filtre pas sur le CRTC du connecteur" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
