@@ -66,6 +66,7 @@ in
       ./patches/0006-gbm-dynamic-plane-selection.patch
       ./patches/0007-drmprime-crop-offsets.patch
       ./patches/0008-gbm-gui-plane-active-crtc.patch
+      ./patches/0009-drmprime-preferer-plan-natif.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -122,6 +123,16 @@ in
       grep -q 'm_crtcs\[crtc_offset\]->GetCrtcId() != m_encoder->GetCrtcId()' \
         xbmc/windowing/gbm/drm/DRMUtils.cpp \
         || { echo "0008 : FindGuiPlane ne filtre pas sur le CRTC du connecteur" >&2; exit 1; }
+
+      # Le 0009 fait passer la main au plan natif des que celui-ci accepte le
+      # buffer decode ; sans lui l'import EGL gagne toujours et l'AFBC est
+      # refuse a l'import.
+      sed -n '/id="videoplayer.useprimerenderer"/,/^\s*<\/setting>/p' system/settings/linux.xml \
+        | grep -q '<default>0</default>' \
+        || { echo "0009 : le defaut n'est pas DIRECT (0)" >&2; exit 1; }
+      awk '/CRendererDRMPRIME::Register\(\)/ { n = NR } /CRendererDRMPRIMEGLES::Register\(\)/ { g = NR } END { exit !(n && g && n < g) }' \
+        xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp \
+        || { echo "0009 : le plan natif n'est pas enregistre en premier" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
