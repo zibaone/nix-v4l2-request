@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Date: Wed, 3 Dec 2026 23:20:00 +0100
+Subject: [PATCH] drmprime: laisser le 10 bits large au renderer GLES
+
+Le scaler VI a un buffer de ligne fini. En 10 bits (2 octets par pixel) une
+ligne de 3840 tient au ras de sa capacite : le scaler sous-alimente par
+intermittence et produit des lignes horizontales chaotiques qui vont et
+viennent, sans aucune erreur noyau et sans defaut IOMMU.
+
+Mesures du 2026-12-03 sur OrangePi Zero 3, plan natif, Kodi corrige :
+
+  1920x1080 P010  net et stable
+  2560x1440 P010  net et stable
+  3840x2160 P010  lignes chaotiques par moments
+  3840x2160 NV12  net et stable (la meme ligne fait moitie moins d octets)
+
+Le defaut n apparait donc que dans une seule case : 4K *et* 10 bits.
+
+La fabrique du renderer natif decline desormais les formats 10 bits au-dela
+de 2560 de large ; RenderManager retombe alors sur le renderer GLES, correct
+mais plus lent. Le 8 bits et le 10 bits jusqu a 1440p gardent la zero-copie.
+
+La correction de fond est ailleurs : le 4K10 passe par l AFBC, dont le bloc
+FBD doit etre pilote par la RDMA du DE33 (absente de 7.3.6).
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+@@ -66,6 +66,16 @@
+ 
+     buf->ReleaseDescriptor();
+ 
++    /* Le scaler VI a un buffer de ligne fini : en 10 bits (2 octets par
++     * pixel), une ligne de 3840 tient au ras de sa capacite et sous-alimente
++     * par intermittence, ce qui donne des lignes horizontales chaotiques qui
++     * vont et viennent. Mesure du 2026-12-03 sur H616 : 1920 et 2560 en P010
++     * sont nets et stables, 3840 casse. Au-dela de cette largeur, laisser la
++     * main au renderer GLES, qui rend correctement (plus lent, mais juste). */
++    if ((format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&
++        buf->GetWidth() > 2560)
++      return nullptr;
++
+     auto gui = drm->GetGuiPlane();
+     if (!gui)
+       return nullptr;

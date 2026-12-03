@@ -67,6 +67,7 @@ in
       ./patches/0007-drmprime-crop-offsets.patch
       ./patches/0008-gbm-gui-plane-active-crtc.patch
       ./patches/0009-drmprime-preferer-plan-natif.patch
+      ./patches/0010-drmprime-10bits-large-vers-gles.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -133,6 +134,12 @@ in
       awk '/CRendererDRMPRIME::Register\(\)/ { n = NR } /CRendererDRMPRIMEGLES::Register\(\)/ { g = NR } END { exit !(n && g && n < g) }' \
         xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp \
         || { echo "0009 : le plan natif n'est pas enregistre en premier" >&2; exit 1; }
+
+      # Le 0010 renvoie le 10 bits large au GLES : au-dela de 2560 de large le
+      # scaler VI sous-alimente en 10 bits et l image part en lignes chaotiques.
+      grep -q 'buf->GetWidth() > 2560' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        || { echo "0010 : le 10 bits large n'est pas renvoye au GLES" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
