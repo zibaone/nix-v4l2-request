@@ -255,14 +255,32 @@ quand le contenu se répète, aussi bien en 1440p qu'en 4K.
 | Absence de latch (RCQ) | commits non bloquants → blocs bien plus fréquents | non, c'est une course |
 | Restitution du tampon avant le flip | patch `0011`, fence de sortie | **partiellement** : moins de blocs, zéro attente expirée, zéro coût |
 
-### Ce qui reste ouvert
+### Résultat du 2026-12-04 (soir)
 
-Deux directions, non départagées à ce jour :
+Deux corrections ont été appliquées ensemble :
 
-1. **Rétention insuffisante** — le tampon est rendu au décodeur deux images
-   après sa présentation, avec attente de la fence de flip. Si la profondeur du
-   pipeline dépasse deux images, le décodeur peut encore réécrire un tampon
-   balayé. Test : passer la rétention à trois images.
+1. **Cache de la configuration FBD** (`nixelec-sunxi64` `ce553c5`) : le bloc FBD
+   n'est plus réécrit à chaque image, seule l'adresse change. Douze écritures de
+   registres par image tombaient au milieu d'un balayage ; c'était la cause du
+   défaut **continu**.
+2. **Fence de flip** (`0011`) : la restitution du tampon attend que le flip ait
+   pris effet.
+
+Mesures après correction : durée inchangée (8,5 s pour 8 s), CPU Kodi **38 %**
+au lieu de 51 %, 53,5 °C, 0 erreur noyau, et **1 h 29 de lecture continue**.
+
+Verdict visuel : quelques blocs dans les **premières secondes**, puis image
+propre. Le défaut continu a disparu ; il reste un transitoire d'initialisation,
+borné, non élucidé.
+
+### Directions écartées ou non concluantes
+
+Deux directions restaient ouvertes avant ces mesures :
+
+1. **Rétention insuffisante** — testée et **rejetée** : passer à trois images
+   (`0012`, retiré) affame le tuyau, l'écran ne montre plus que des lignes et
+   Kodi tourne à 348 % CPU. Le pool de tampons FFmpeg est de 20 par défaut
+   (`num_capture_buffers`), donc ni l'affamement ni le recyclage ne tiennent.
 2. **Absence de fence d'entrée** — le plan vidéo est commité sans `IN_FENCE_FD`.
    Si le décodeur écrit encore au moment du commit, le DE lit un tampon
    incomplet. Cette direction demande un côté noyau (fence de fin d'écriture
