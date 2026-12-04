@@ -6,24 +6,39 @@ Subject: [PATCH] drmprime: ne rendre le tampon video qu apres le flip
 Le plan video natif etait commite sans aucune synchronisation : ni fence
 d entree, ni fence de sortie. Kodi rendait donc au decodeur un tampon capture
 des qu il quittait la file du renderer, sans savoir si le flip qui l avait
-retire de l ecran avait pris effet. Le decodeur pouvait le reecrire pendant
-que le DE le balayait encore.
-
-Mesure du 2026-12-04 sur OrangePi Zero 3, 4K50 Main10 AFBC, plan natif :
-des blocs de 16x16 apparaissent brievement ; rendre les commits non bloquants
-(KODI_GBM_DISABLE_ASYNC_FENCE=1) les rend beaucoup plus frequents. La
-programmation du bloc FBD est stable et conforme (CTL 0xff000015, FMT_SEQ
-0x3210, aucune re-selection de plan), donc la donnee lue est en cause, pas
-la configuration materielle.
+retire de l ecran avait pris effet.
 
 Le commit demande desormais systematiquement OUT_FENCE_PTR, et Acquire attend
 la fence du flip precedent avant de restituer le tampon, avec un delai borne
 pour ne jamais bloquer le rendu.
 
+Une fence de sortie qui n est pas consommee est fermee avant le commit suivant :
+sans cela chaque image fuit un descripteur et Kodi tombe en "Too many open
+files" apres quelques minutes (mesure du 2026-12-04 : 981 sync_file ouverts
+pour une limite de 1024).
+
 ---
+diff --git a/xbmc/windowing/gbm/drm/DRMAtomic.cpp b/xbmc/windowing/gbm/drm/DRMAtomic.cpp
 --- a/xbmc/windowing/gbm/drm/DRMAtomic.cpp
 +++ b/xbmc/windowing/gbm/drm/DRMAtomic.cpp
-@@ -112,11 +112,14 @@
+@@ -65,6 +65,16 @@
+ {
+   uint32_t blob_id;
+ 
++  /* Une fence de sortie non consommee serait ecrasee par le prochain commit :
++   * la fermer, sinon chaque image fuit un descripteur. Mesure du 2026-12-04 :
++   * 981 sync_file ouverts pour une limite de 1024, Kodi en "Too many open
++   * files" apres quelques minutes d interface. */
++  if (m_outFenceFd >= 0)
++  {
++    close(m_outFenceFd);
++    m_outFenceFd = -1;
++  }
++
+   if (flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
+   {
+     if (!AddProperty(m_connector, "CRTC_ID", m_crtc->GetCrtcId()))
+@@ -112,11 +122,14 @@
      }
  
      if (m_inFenceFd != -1)
@@ -41,6 +56,7 @@ pour ne jamais bloquer le rendu.
    else if (videoLayer && !CServiceBroker::GetGUI()->GetWindowManager().HasVisibleControls())
    {
      // disable gui plane when video layer is active and gui has no visible controls
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 @@ -14,6 +14,9 @@
@@ -87,6 +103,7 @@ pour ne jamais bloquer le rendu.
  void CVideoLayerBridgeDRMPRIME::Release(CVideoBufferDRMPRIME* buffer)
  {
    if (!buffer)
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
 @@ -44,6 +44,7 @@

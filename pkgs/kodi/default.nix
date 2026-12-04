@@ -155,6 +155,11 @@ in
       grep -q 'WaitFlipDone()' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0011 : le tampon n'attend pas la fin du flip" >&2; exit 1; }
+      # Sans ce drain, chaque commit fuit un descripteur de fence : Kodi tombe
+      # en "Too many open files" apres quelques minutes (mesure du 2026-12-04).
+      grep -q 'close(m_outFenceFd);' \
+        xbmc/windowing/gbm/drm/DRMAtomic.cpp \
+        || { echo "0011 : la fence de sortie non consommee n'est pas fermee" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
