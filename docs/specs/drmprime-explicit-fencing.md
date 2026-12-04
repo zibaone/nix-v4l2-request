@@ -221,3 +221,58 @@ Fichier : `drivers/staging/media/sunxi/cedrus/cedrus_dec.c` (ou
 - Kodi `xbmc/utils/EGLFence.{h,cpp}` — `CreateGPUFence`, `FlushFence`.
 - Kodi `RendererDRMPRIMEGLES.cpp` — `Render`, `NeedBuffer`.
 - `docs/vp9-explicit-fencing.md` — étude détaillée.
+
+## 14. Chemin du plan natif — état mesuré au 2026-12-04
+
+Cette spec a été écrite pour `RendererDRMPRIMEGLES` (composition GPU). Le 10 bits
+4K a imposé le **plan DRM natif** (`RendererDRMPRIME`), qui n'était couvert par
+aucune synchronisation. Constat mesuré sur OrangePi Zero 3, noyau 7.3.6 + 46
+patches média, Kodi 21.3 + backports :
+
+### Ce qui fonctionne
+
+| Mesure | Valeur |
+|---|---|
+| 4K50 Main10 AFBC, plan natif | image juste, 8,5 s pour 8 s |
+| CPU Kodi | 51 % d'un cœur |
+| Température (22 min de lecture) | 53-55 °C, stable |
+| Erreurs noyau | 0 sur 22 min |
+| Registres FBD pendant lecture | `CTL 0xff000015`, `FMT_SEQ 0x3210`, `SIZE`, `BLK_SIZE`, `FMT`, couleurs par défaut conformes à la référence |
+
+### Symptôme résiduel
+
+Des blocs de 16x16 apparaissent **brièvement**, à des places qui reviennent
+quand le contenu se répète, aussi bien en 1440p qu'en 4K.
+
+### Ce que la mesure élimine
+
+| Hypothèse | Test | Verdict |
+|---|---|---|
+| Programmation du bloc FBD | lecture des registres en lecture réelle | conforme champ par champ |
+| Mode alpha (PIXEL sur du YUV) | correctif `ALPHA_MODE_LAYER`, lu `0xff000015` | sans effet sur les blocs |
+| Bande passante du décompresseur | 1440p (moitié) vs 4K | identique, donc non |
+| Défaut de format AFBC | **image figée en pause** | parfaitement propre, donc non |
+| Absence de latch (RCQ) | commits non bloquants → blocs bien plus fréquents | non, c'est une course |
+| Restitution du tampon avant le flip | patch `0011`, fence de sortie | **partiellement** : moins de blocs, zéro attente expirée, zéro coût |
+
+### Ce qui reste ouvert
+
+Deux directions, non départagées à ce jour :
+
+1. **Rétention insuffisante** — le tampon est rendu au décodeur deux images
+   après sa présentation, avec attente de la fence de flip. Si la profondeur du
+   pipeline dépasse deux images, le décodeur peut encore réécrire un tampon
+   balayé. Test : passer la rétention à trois images.
+2. **Absence de fence d'entrée** — le plan vidéo est commité sans `IN_FENCE_FD`.
+   Si le décodeur écrit encore au moment du commit, le DE lit un tampon
+   incomplet. Cette direction demande un côté noyau (fence de fin d'écriture
+   VPU), symétrique au patch cedrus décrit au §7.
+
+### Cycle de mesure
+
+Toute tentative doit être jugée sur : image figée propre (déjà acquis), durée de
+lecture inchangée (8,5 s pour 8 s), zéro `flip fence not signalled` dans
+`kodi.log`, et **observation visuelle** — le journal ne tranche pas l'image.
+Attention : ne pas juger avec `debug.showloginfo` actif, la fenêtre
+d'information de débogage de Kodi provoque un SIGSEGV dans
+`CCPUInfoLinux::GetUsedPercentage` (coredump du 2026-12-04).
