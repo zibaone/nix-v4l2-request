@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Date: Fri, 4 Dec 2026 14:00:00 +0100
+Subject: [PATCH] EXPERIENCE drmprime: retention du tampon sur trois images
+
+Hypothese : la retention de deux images du pont DRMPRIME ne couvre pas la
+profondeur reelle du pipeline, si bien que le decodeur recoit un tampon encore
+balaye malgre l attente de la fence de flip (patch 0011).
+
+Ce patch ajoute un troisieme etage. Il ne corrige rien en soi : il mesure.
+S il fait disparaitre les blocs, la retention est la bonne direction et il
+faudra la dimensionner proprement ; sinon, l autre direction (fence d entree
+sur le plan video) reste seule.
+
+A retirer ou a convertir apres le test.
+
+---
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -29,6 +29,7 @@
+ 
+ CVideoLayerBridgeDRMPRIME::~CVideoLayerBridgeDRMPRIME()
+ {
++  Release(m_prev_buffer2);
+   Release(m_prev_buffer);
+   Release(m_buffer);
+ }
+@@ -56,6 +57,12 @@
+   // produit des blocs transitoires (mesure du 2026-12-04 sur H618).
+   WaitFlipDone();
+ 
++  // Essai du 2026-12-04 : trois etages au lieu de deux. Le tampon n est rendu
++  // au decodeur que trois images apres sa presentation, ce qui teste si la
++  // profondeur du pipeline depasse la retention actuelle.
++  Release(m_prev_buffer2);
++  m_prev_buffer2 = m_prev_buffer;
++
+   // release the buffer that is no longer presented on screen
+   Release(m_prev_buffer);
+ 
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
+@@ -51,4 +51,5 @@
+ 
+   CVideoBufferDRMPRIME* m_buffer = nullptr;
+   CVideoBufferDRMPRIME* m_prev_buffer = nullptr;
++  CVideoBufferDRMPRIME* m_prev_buffer2 = nullptr;
+ };
