@@ -15,19 +15,23 @@ Mesures du 2026-12-03 sur OrangePi Zero 3, plan natif, Kodi corrige :
   3840x2160 P010  lignes chaotiques par moments
   3840x2160 NV12  net et stable (la meme ligne fait moitie moins d octets)
 
-Le defaut n apparait donc que dans une seule case : 4K *et* 10 bits.
+Le defaut n apparait donc que dans une seule case : 4K *et* 10 bits *et*
+lineaire.
 
-La fabrique du renderer natif decline desormais les formats 10 bits au-dela
-de 2560 de large ; RenderManager retombe alors sur le renderer GLES, correct
-mais plus lent. Le 8 bits et le 10 bits jusqu a 1440p gardent la zero-copie.
+La restriction ne vise que les tampons LINEAR : en AFBC le chemin ne passe pas
+par le scaler mais par le decompresseur DE33, valide en 4K10 temps reel le
+2026-12-04 (8,5 s pour 8 s, image juste). Renvoyer l AFBC au GLES aurait masque
+le chemin materiel sans raison.
 
-La correction de fond est ailleurs : le 4K10 passe par l AFBC, dont le bloc
-FBD doit etre pilote par la RDMA du DE33 (absente de 7.3.6).
+La fabrique du renderer natif decline donc les formats 10 bits lineaires
+au-dela de 2560 de large ; RenderManager retombe alors sur le renderer GLES,
+correct mais plus lent. Le 8 bits et le 10 bits jusqu a 1440p gardent la
+zero-copie.
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
-@@ -66,6 +66,16 @@
+@@ -66,6 +66,19 @@
  
      buf->ReleaseDescriptor();
  
@@ -36,8 +40,11 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.
 +     * par intermittence, ce qui donne des lignes horizontales chaotiques qui
 +     * vont et viennent. Mesure du 2026-12-03 sur H616 : 1920 et 2560 en P010
 +     * sont nets et stables, 3840 casse. Au-dela de cette largeur, laisser la
-+     * main au renderer GLES, qui rend correctement (plus lent, mais juste). */
-+    if ((format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&
++     * main au renderer GLES, qui rend correctement (plus lent, mais juste).
++     * En AFBC le chemin est different (decompresseur DE33), d ou le test sur
++     * le modificateur. */
++    if (modifier == DRM_FORMAT_MOD_LINEAR &&
++        (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&
 +        buf->GetWidth() > 2560)
 +      return nullptr;
 +

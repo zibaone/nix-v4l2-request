@@ -135,11 +135,15 @@ in
         xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp \
         || { echo "0009 : le plan natif n'est pas enregistre en premier" >&2; exit 1; }
 
-      # Le 0010 renvoie le 10 bits large au GLES : au-dela de 2560 de large le
-      # scaler VI sous-alimente en 10 bits et l image part en lignes chaotiques.
-      grep -q 'buf->GetWidth() > 2560' \
+      # Le 0010 renvoie le 10 bits large *lineaire* au GLES : au-dela de 2560 le
+      # scaler VI sous-alimente et l image part en lignes chaotiques. L AFBC est
+      # exclu du garde-fou : il ne passe pas par le scaler mais par le
+      # decompresseur DE33, valide en 4K10 temps reel.
+      grep -q 'modifier == DRM_FORMAT_MOD_LINEAR &&' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
-        || { echo "0010 : le 10 bits large n'est pas renvoye au GLES" >&2; exit 1; }
+        && grep -q 'buf->GetWidth() > 2560' \
+             xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        || { echo "0010 : le 10 bits lineaire large n'est pas renvoye au GLES" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
