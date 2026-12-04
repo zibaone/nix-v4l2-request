@@ -38,7 +38,7 @@ diff --git a/xbmc/windowing/gbm/drm/DRMAtomic.cpp b/xbmc/windowing/gbm/drm/DRMAt
    if (flags & DRM_MODE_ATOMIC_ALLOW_MODESET)
    {
      if (!AddProperty(m_connector, "CRTC_ID", m_crtc->GetCrtcId()))
-@@ -112,11 +122,14 @@
+@@ -112,12 +122,20 @@
      }
  
      if (m_inFenceFd != -1)
@@ -47,15 +47,22 @@ diff --git a/xbmc/windowing/gbm/drm/DRMAtomic.cpp b/xbmc/windowing/gbm/drm/DRMAt
        AddProperty(m_gui_plane, "IN_FENCE_FD", m_inFenceFd);
 -    }
    }
+-  else if (videoLayer && !CServiceBroker::GetGUI()->GetWindowManager().HasVisibleControls())
 +
-+  // Toujours demander une fence de sortie : elle signale que le flip a
-+  // effectivement pris effet. Le plan video s en sert pour ne rendre son
-+  // tampon au decodeur qu une fois qu il n est plus balaye.
-+  if (!AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd)))
-+    CLog::Log(LOGDEBUG, "CDRMAtomic::{} - OUT_FENCE_PTR unavailable", __FUNCTION__);
-   else if (videoLayer && !CServiceBroker::GetGUI()->GetWindowManager().HasVisibleControls())
++  // Fence de sortie uniquement pour le plan video : c est le seul consommateur.
++  // Chaque commit de l interface en creerait une pour rien, et une fence non
++  // consommee fuit un descripteur par image (mesure du 2026-12-04 : 981
++  // sync_file ouverts pour une limite de 1024, Kodi en << Too many open files >>).
++  if (videoLayer)
++  {
++    if (!AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd)))
++      CLog::Log(LOGDEBUG, "CDRMAtomic::{} - OUT_FENCE_PTR unavailable", __FUNCTION__);
++  }
++
++  if (videoLayer && !CServiceBroker::GetGUI()->GetWindowManager().HasVisibleControls())
    {
      // disable gui plane when video layer is active and gui has no visible controls
+     AddProperty(m_gui_plane, "FB_ID", 0);
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp

@@ -160,6 +160,11 @@ in
       grep -q 'close(m_outFenceFd);' \
         xbmc/windowing/gbm/drm/DRMAtomic.cpp \
         || { echo "0011 : la fence de sortie non consommee n'est pas fermee" >&2; exit 1; }
+      # La fence ne doit etre demandee que pour le plan video, sinon chaque
+      # commit de l'interface en cree une que personne ne consomme.
+      awk '/if \(videoLayer\)/{v=1} v&&/OUT_FENCE_PTR/{found=1} END{exit !found}' \
+        xbmc/windowing/gbm/drm/DRMAtomic.cpp \
+        || { echo "0011 : la fence de sortie n'est pas reservee au plan video" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
