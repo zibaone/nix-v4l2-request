@@ -1,19 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Meh <meh@acer-aspire>
-Date: Fri, 4 Dec 2026 15:00:00 +0100
+Date: Fri, 4 Dec 2026 14:00:00 +0100
 Subject: [PATCH] EXPERIENCE drmprime: retention du tampon sur trois images
 
 Hypothese : la retention de deux images du pont DRMPRIME ne couvre pas la
 profondeur reelle du pipeline, si bien que le decodeur recoit un tampon encore
 balaye malgre l attente de la fence de flip (patch 0011).
 
-Ce patch ajoute un troisieme etage en laissant glisser les references : seul le
-plus ancien tampon est rendu. Liberer l intermediaire en plus laisserait
-m_prev_buffer2 suspendu sur un tampon deja rendu, ce qui provoque une double
-liberation au demontage (segfault mesure le 2026-12-04).
-
-Il ne corrige rien en soi : il mesure. S il fait disparaitre les blocs, la
-retention est la bonne direction ; sinon il ne reste que la fence d entree.
+Ce patch ajoute un troisieme etage. Il ne corrige rien en soi : il mesure.
+S il fait disparaitre les blocs, la retention est la bonne direction et il
+faudra la dimensionner proprement ; sinon, l autre direction (fence d entree
+sur le plan video) reste seule.
 
 A retirer ou a convertir apres le test.
 
@@ -28,23 +25,19 @@ A retirer ou a convertir apres le test.
    Release(m_prev_buffer);
    Release(m_buffer);
  }
-@@ -56,10 +57,12 @@
+@@ -56,6 +57,12 @@
    // produit des blocs transitoires (mesure du 2026-12-04 sur H618).
    WaitFlipDone();
  
--  // release the buffer that is no longer presented on screen
--  Release(m_prev_buffer);
--
--  // release the buffer currently being presented next call
-+  // Essai du 2026-12-04 : trois etages au lieu de deux. Seul le plus ancien est
-+  // rendu, et les references glissent d un cran : liberer m_prev_buffer ici
-+  // laisserait m_prev_buffer2 suspendu sur un tampon deja rendu (double
-+  // liberation au demontage, segfault mesure).
++  // Essai du 2026-12-04 : trois etages au lieu de deux. Le tampon n est rendu
++  // au decodeur que trois images apres sa presentation, ce qui teste si la
++  // profondeur du pipeline depasse la retention actuelle.
 +  Release(m_prev_buffer2);
 +  m_prev_buffer2 = m_prev_buffer;
-   m_prev_buffer = m_buffer;
++
+   // release the buffer that is no longer presented on screen
+   Release(m_prev_buffer);
  
-   // reference count the buffer that is going to be presented on screen
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
 @@ -51,4 +51,5 @@
