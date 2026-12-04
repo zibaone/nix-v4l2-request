@@ -68,6 +68,7 @@ in
       ./patches/0008-gbm-gui-plane-active-crtc.patch
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
+      ./patches/0011-drmprime-fence-de-flip.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -144,6 +145,16 @@ in
         && grep -q 'buf->GetWidth() > 2560' \
              xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
         || { echo "0010 : le 10 bits lineaire large n'est pas renvoye au GLES" >&2; exit 1; }
+
+      # Le 0011 doit poser la demande de fence de sortie *hors* du bloc conditionnel
+      # de la fence d'entree, sinon elle n'existe que lorsque la GUI est composee,
+      # et l'attente du flip serait inerte en lecture plein ecran.
+      grep -q 'OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd))' \
+        xbmc/windowing/gbm/drm/DRMAtomic.cpp \
+        || { echo "0011 : la fence de sortie n'est pas demandee" >&2; exit 1; }
+      grep -q 'WaitFlipDone()' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        || { echo "0011 : le tampon n'attend pas la fin du flip" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),

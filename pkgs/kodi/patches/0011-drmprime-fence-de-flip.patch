@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Date: Fri, 4 Dec 2026 12:00:00 +0100
+Subject: [PATCH] drmprime: ne rendre le tampon video qu apres le flip
+
+Le plan video natif etait commite sans aucune synchronisation : ni fence
+d entree, ni fence de sortie. Kodi rendait donc au decodeur un tampon capture
+des qu il quittait la file du renderer, sans savoir si le flip qui l avait
+retire de l ecran avait pris effet. Le decodeur pouvait le reecrire pendant
+que le DE le balayait encore.
+
+Mesure du 2026-12-04 sur OrangePi Zero 3, 4K50 Main10 AFBC, plan natif :
+des blocs de 16x16 apparaissent brievement ; rendre les commits non bloquants
+(KODI_GBM_DISABLE_ASYNC_FENCE=1) les rend beaucoup plus frequents. La
+programmation du bloc FBD est stable et conforme (CTL 0xff000015, FMT_SEQ
+0x3210, aucune re-selection de plan), donc la donnee lue est en cause, pas
+la configuration materielle.
+
+Le commit demande desormais systematiquement OUT_FENCE_PTR, et Acquire attend
+la fence du flip precedent avant de restituer le tampon, avec un delai borne
+pour ne jamais bloquer le rendu.
+
+---
+--- a/xbmc/windowing/gbm/drm/DRMAtomic.cpp
++++ b/xbmc/windowing/gbm/drm/DRMAtomic.cpp
+@@ -112,11 +112,14 @@
+     }
+ 
+     if (m_inFenceFd != -1)
+-    {
+-      AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd));
+       AddProperty(m_gui_plane, "IN_FENCE_FD", m_inFenceFd);
+-    }
+   }
++
++  // Toujours demander une fence de sortie : elle signale que le flip a
++  // effectivement pris effet. Le plan video s en sert pour ne rendre son
++  // tampon au decodeur qu une fois qu il n est plus balaye.
++  if (!AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd)))
++    CLog::Log(LOGDEBUG, "CDRMAtomic::{} - OUT_FENCE_PTR unavailable", __FUNCTION__);
+   else if (videoLayer && !CServiceBroker::GetGUI()->GetWindowManager().HasVisibleControls())
+   {
+     // disable gui plane when video layer is active and gui has no visible controls
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -14,6 +14,9 @@
+ #include "windowing/WinSystem.h"
+ #include "windowing/gbm/drm/DRMAtomic.h"
+ 
++#include <poll.h>
++#include <unistd.h>
++
+ #include <utility>
+ 
+ using namespace KODI::WINDOWING::GBM;
+@@ -47,6 +50,12 @@
+ 
+ void CVideoLayerBridgeDRMPRIME::Acquire(CVideoBufferDRMPRIME* buffer)
+ {
++  // Le tampon qui n est plus a l ecran ne peut etre rendu au decodeur que
++  // lorsque le flip qui l a retire a effectivement pris effet : sans cela le
++  // decodeur peut le reecrire pendant que le DE le balaie encore, ce qui
++  // produit des blocs transitoires (mesure du 2026-12-04 sur H618).
++  WaitFlipDone();
++
+   // release the buffer that is no longer presented on screen
+   Release(m_prev_buffer);
+ 
+@@ -58,6 +67,20 @@
+   m_buffer->Acquire();
+ }
+ 
++void CVideoLayerBridgeDRMPRIME::WaitFlipDone()
++{
++  int fd = m_DRM->TakeOutFenceFd();
++  if (fd < 0)
++    return;
++
++  struct pollfd pfd = {fd, POLLIN, 0};
++  int ret = poll(&pfd, 1, 100);
++  if (ret <= 0)
++    CLog::Log(LOGWARNING, "CVideoLayerBridgeDRMPRIME::{} - flip fence not signalled ({})",
++              __FUNCTION__, ret);
++  close(fd);
++}
++
+ void CVideoLayerBridgeDRMPRIME::Release(CVideoBufferDRMPRIME* buffer)
+ {
+   if (!buffer)
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
+@@ -44,6 +44,7 @@
+ 
+ private:
+   void Acquire(CVideoBufferDRMPRIME* buffer);
++  void WaitFlipDone();
+   void Release(CVideoBufferDRMPRIME* buffer);
+   bool Map(CVideoBufferDRMPRIME* buffer);
+   void Unmap(CVideoBufferDRMPRIME* buffer);
