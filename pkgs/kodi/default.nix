@@ -69,7 +69,6 @@ in
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
-      ./patches/0012-drmprime-retention-trois-images.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -156,11 +155,6 @@ in
       grep -q 'WaitFlipDone()' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0011 : le tampon n'attend pas la fin du flip" >&2; exit 1; }
-
-      # Le 0012 est une experience : il doit rester separable du 0011.
-      grep -q 'm_prev_buffer2' \
-        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h \
-        || { echo "0012 : la retention a trois images est absente" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
