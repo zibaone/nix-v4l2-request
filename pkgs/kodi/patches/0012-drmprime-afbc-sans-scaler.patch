@@ -18,7 +18,7 @@ le renderer GLES faire l echelle, qui est correct mais plus couteux.
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
-@@ -77,8 +77,19 @@
+@@ -77,8 +77,23 @@
      if (modifier == DRM_FORMAT_MOD_LINEAR &&
          (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&
          buf->GetWidth() > 2560)
@@ -29,8 +29,12 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.
 +     * sortie. Des que la video doit etre redimensionnee (1080p sur un ecran
 +     * 4K, cas courant du kiosque), le plan AFBC rend une image quasi noire
 +     * avec des sursauts de bruit. Laisser alors le renderer GLES faire
-+     * l echelle, il est correct mais plus couteux. */
++     * l echelle, il est correct mais plus couteux.
++     * Le 10 bits est exclu : le GLES de cette build ne rend pas le P010
++     * (format 179 non supporte), le repli donnerait un ecran noir au lieu
++     * d une image degradee. */
 +    if (modifier != DRM_FORMAT_MOD_LINEAR &&
++        format != DRM_FORMAT_P010 && format != DRM_FORMAT_P210 &&
 +        (static_cast<unsigned int>(buf->GetWidth()) != winSystem->GetWidth() ||
 +         static_cast<unsigned int>(buf->GetHeight()) != winSystem->GetHeight()))
 +      return nullptr;
