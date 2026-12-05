@@ -1,0 +1,40 @@
+AFBC sans scaler : renvoyer au GLES quand la video doit etre redimensionnee.
+
+Le decompresseur AFBC du DE33 n enchaine pas sur le scaler VI : le chemin natif
+suppose une correspondance 1:1 entre la taille source et la fenetre de sortie.
+Des que la video doit etre redimensionnee, le plan AFBC rend une image quasi
+noire agrementee de sursauts de bruit.
+
+Mesure du 2026-12-05 sur OrangePi Zero 3, mode 3840x2160, AFBC actif :
+
+  3840x2160 P010 AFBC, plan 1:1     image correcte, defaut temporal en mouvement
+  1920x1080 P010 AFBC, mis a l echelle  quasi noir, sursauts de bruit
+
+Le defaut n apparait donc que dans la case « AFBC + echelle ». Le BSP
+constructeur programme pour cela un jeu de registres atw_* (ATW : AFBC to
+window) que le pilote mainline n implemente pas ; tant qu ils manquent, laisser
+le renderer GLES faire l echelle, qui est correct mais plus couteux.
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+@@ -77,8 +77,19 @@
+     if (modifier == DRM_FORMAT_MOD_LINEAR &&
+         (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&
+         buf->GetWidth() > 2560)
+       return nullptr;
+ 
++    /* Le decompresseur AFBC ne s enchaine pas sur le scaler VI : le chemin
++     * natif suppose une correspondance 1:1 entre la source et la fenetre de
++     * sortie. Des que la video doit etre redimensionnee (1080p sur un ecran
++     * 4K, cas courant du kiosque), le plan AFBC rend une image quasi noire
++     * avec des sursauts de bruit. Laisser alors le renderer GLES faire
++     * l echelle, il est correct mais plus couteux. */
++    if (modifier != DRM_FORMAT_MOD_LINEAR &&
++        (buf->GetWidth() != static_cast<int>(winSystem->GetWidth()) ||
++         buf->GetHeight() != static_cast<int>(winSystem->GetHeight())))
++      return nullptr;
++
+     auto gui = drm->GetGuiPlane();
+     if (!gui)
+       return nullptr;

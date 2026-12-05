@@ -69,6 +69,7 @@ in
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
+      ./patches/0012-drmprime-afbc-sans-scaler.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
