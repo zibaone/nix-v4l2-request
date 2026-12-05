@@ -31,8 +31,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.
 +     * avec des sursauts de bruit. Laisser alors le renderer GLES faire
 +     * l echelle, il est correct mais plus couteux. */
 +    if (modifier != DRM_FORMAT_MOD_LINEAR &&
-+        (buf->GetWidth() != static_cast<int>(winSystem->GetWidth()) ||
-+         buf->GetHeight() != static_cast<int>(winSystem->GetHeight())))
++        (static_cast<unsigned int>(buf->GetWidth()) != winSystem->GetWidth() ||
++         static_cast<unsigned int>(buf->GetHeight()) != winSystem->GetHeight()))
 +      return nullptr;
 +
      auto gui = drm->GetGuiPlane();
