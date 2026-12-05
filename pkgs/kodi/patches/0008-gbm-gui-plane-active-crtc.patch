@@ -30,7 +30,7 @@ choisi est déjà celui du connecteur.
 diff --git a/xbmc/windowing/gbm/drm/DRMUtils.cpp b/xbmc/windowing/gbm/drm/DRMUtils.cpp
 --- a/xbmc/windowing/gbm/drm/DRMUtils.cpp
 +++ b/xbmc/windowing/gbm/drm/DRMUtils.cpp
-@@ -198,6 +198,17 @@
+@@ -198,6 +198,25 @@
      if (!(m_encoder->GetPossibleCrtcs() & (1 << crtc_offset)))
        continue;
  
@@ -44,6 +44,14 @@ diff --git a/xbmc/windowing/gbm/drm/DRMUtils.cpp b/xbmc/windowing/gbm/drm/DRMUti
 +    if (m_encoder->GetCrtcId() &&
 +        m_crtcs[crtc_offset]->GetCrtcId() != m_encoder->GetCrtcId())
 +      continue;
++    /* Sans CRTC courant sur l'encodeur (Kodi a rendu le mode du fbdev avant
++     * d'en choisir un), rien n'indique quel mixer est relie a la sortie. Le
++     * mux TCON-TOP de ces SoC ne route que le mixer 0 vers le TCON-TV
++     * (sun4i_tcon.c transmet tcon->id comme selecteur de mixer) : le second
++     * CRTC n'a aucune sortie et ses flips expirent cote noyau. */
++    if (!m_encoder->GetCrtcId() && crtc_offset > 0)
++      continue;
++
 +
      for (auto& plane : m_planes)
      {
