@@ -273,6 +273,25 @@ Verdict visuel : quelques blocs dans les **premières secondes**, puis image
 propre. Le défaut continu a disparu ; il reste un transitoire d'initialisation,
 borné, non élucidé.
 
+### La fence doit être réservée à son consommateur
+
+Deux régressions ont été introduites puis corrigées le 2026-12-05, et la leçon
+est unique : **une fence demandée par un commit que personne ne consomme est
+une fuite déguisée**.
+
+1. `OUT_FENCE_PTR` demandé à chaque commit → un `sync_file` par image de
+   l'interface, jamais fermé. Mesure : 981 descripteurs sur une limite de 1024,
+   Kodi en « Too many open files », écran figé.
+2. La parade — fermer la fence au commit suivant — a cassé la synchronisation :
+   l'interface commite en permanence et fermait donc la fence du plan vidéo
+   avant que le pont ne l'attende. Résultat visible : un tampon balayé pendant
+   que le décodeur l'écrivait, grand rectangle rouge sur les 80-95 % du bas.
+
+Règle : la fence de sortie n'est demandée que lorsque la couche vidéo est
+active, et un contrôle de build vérifie que la demande reste dans le bloc
+`if (videoLayer)`. Le débit du décodeur, lui, n'était pas en cause (45,7
+images/s mesurées sur 500 attendues).
+
 ### Directions écartées ou non concluantes
 
 Deux directions restaient ouvertes avant ces mesures :
