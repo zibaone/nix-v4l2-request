@@ -42,8 +42,9 @@ final: prev: {
     # Ne compile plus depuis source : conf.h inclut y.tab.h alors que bison
     # produit conf.tab.h (nixpkgs passe « bison -d conf.y »). On genere le nom
     # attendu avant la compilation.
+    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.bison ];
     preBuild = (old.preBuild or "") + ''
-      ( cd common && bison -d -o y.tab.c conf.y ) 2>/dev/null || true
+      ( cd common && bison -y -d conf.y )
     '';
     postFixup = (old.postFixup or "") + ''
       rm -f $out/bin/wmgui
