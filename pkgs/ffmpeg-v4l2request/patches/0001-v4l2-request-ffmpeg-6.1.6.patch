@@ -64,6 +64,29 @@ le decodeur ; la selection du format de capture compare la taille codee a ce
 mode. Variable absente ou illisible : aucune restriction sur la taille, et la
 profondeur reste seule a decider.
 
+
+AFBC restreint au 10 bits au-dela de 2560 px (2026-12-06)
+--------------------------------------------------------
+Sur DE33 le decompresseur AFBC alimente correctement le melangeur en 1:1, mais
+des que le scaler du canal VI est engage la chroma d un flux AFBC arrive a zero
+et l image devient verte (U = V = 0). Le P010 lineaire traverse le meme scaler
+sans defaut — mais une ligne P010 plus large que le buffer de ligne du scaler
+(2560 px) produit des lignes horizontales.
+
+Les deux chemins se completent donc exactement :
+
+  - 10 bits plus large que 2560 px : AFBC, seul chemin qui fonctionne la ;
+  - tout le reste                  : lineaire, correct et moins couteux.
+
+L AFBC 8 bits n est jamais utilise : il n apporte rien sur le lineaire 8 bits et
+montre ses propres artefacts sur les aplats en mouvement.
+
+La decision ne depend que de la taille codee. Lire le mode d affichage a ete
+essaye puis abandonne : Kodi repond avec la taille de rendu de son interface
+(1080p sur un ecran 4K), ce qui envoyait le 4K 10 bits sur le chemin lineaire
+casse. Vetos possibles : V4L2_REQUEST_AFBC=0 desactive l AFBC, la valeur par
+defaut reste inchangee pour les autres consommateurs.
+
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
 --- a/configure
@@ -462,10 +485,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..0827611
+index 0000000..f4a5adb
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1183 @@
+@@ -0,0 +1,1192 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -969,33 +992,46 @@ index 0000000..0827611
 +}
 +
 +/*
-+ * AFBC only when the capture size matches the display mode.
++ * AFBC is only needed, and only safe, above 2560 pixels wide.
 + *
-+ * On DE33 the AFBC decompressor feeds the blender correctly (1:1 scanout is
-+ * clean), but as soon as the VI channel scaler is engaged the chroma of an
++ * On DE33 the AFBC decompressor feeds the blender correctly at 1:1: the picture
++ * is clean. But as soon as the VI channel scaler is engaged, the chroma of an
 + * AFBC stream arrives as zero: the picture keeps its luma and turns green
-+ * (U = V = 0). Linear P010 through that same scaler is clean, and 8-bit AFBC
-+ * only shows rare chroma noise. Scaling therefore stays on the linear path,
-+ * and AFBC is kept where it costs nothing: a 1:1 scanout.
++ * (U = V = 0). Linear P010 goes through that same scaler without any defect.
 + *
-+ * Kodi exports the current display mode in V4L2_REQUEST_AFBC_MODE ("WxH")
-+ * before opening the decoder. Unset means "no restriction".
++ * Linear breaks the other way: a P010 line wider than the VI scaler line buffer
++ * (2560 pixels) produces horizontal lines. So:
++ *   - 10-bit wider than 2560 -> AFBC, which is the only working path there
++ *   - everything else        -> linear, which is correct and cheaper
++ * 8-bit AFBC is never used: it brings nothing over linear 8-bit and shows its
++ * own artefacts over moving flat areas.
++ *
++ * The rule is deliberately based on the coded size alone. Reading the display
++ * mode was tried and abandoned: Kodi answers with the size of its GUI render
++ * (1080p on a 4K screen), which sent 4K 10-bit down the broken linear path.
 + */
-+static int v4l2_request_afbc_matches_mode(AVCodecContext *avctx)
++#define V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH 2560
++
++static int v4l2_request_afbc_needed(AVCodecContext *avctx)
 +{
-+    const char *mode = getenv("V4L2_REQUEST_AFBC_MODE");
-+    int mode_w, mode_h;
++    if (!v4l2_request_afbc_enabled())
++        return 0;
++    if (!avctx->coded_width || !avctx->coded_height)
++        return 0;
 +
-+    if (!mode || sscanf(mode, "%dx%d", &mode_w, &mode_h) != 2)
-+        return 1;
-+
-+    return avctx->coded_width == mode_w && avctx->coded_height == mode_h;
++    return avctx->coded_width > V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH;
 +}
 +
-+static int v4l2_request_format_allowed(int index)
++static int v4l2_request_format_allowed(AVCodecContext *avctx, int index)
 +{
-+    return !v4l2_request_capture_pixelformats[index].afbc ||
-+           v4l2_request_afbc_enabled();
++    /* La table est une structure anonyme : pas de type a nommer. */
++    if (!v4l2_request_capture_pixelformats[index].afbc)
++        return 1;
++    if (v4l2_request_capture_pixelformats[index].drm_format !=
++        DRM_FORMAT_YUV420_10BIT)
++        return 0;
++
++    return v4l2_request_afbc_needed(avctx);
 +}
 +
 +static int v4l2_request_select_capture_format(AVCodecContext *avctx)
@@ -1028,8 +1064,7 @@ index 0000000..0827611
 +     * enumeration first; the driver only lists an AFBC fourcc for a matching
 +     * depth and codec, so no other stream changes path.
 +     */
-+    if (v4l2_request_afbc_enabled() &&
-+        v4l2_request_afbc_matches_mode(avctx)) {
++    if (v4l2_request_afbc_needed(avctx)) {
 +        struct v4l2_fmtdesc afbc_fmtdesc = {
 +            .index = 0,
 +            .type = type,
@@ -1046,9 +1081,6 @@ index 0000000..0827611
 +                 * 10-bit is the case that needs AFBC, because linear P010 breaks
 +                 * beyond 2560 pixels wide (VI scaler line buffer).
 +                 */
-+                if (v4l2_request_capture_pixelformats[i].drm_format !=
-+                    DRM_FORMAT_YUV420_10BIT)
-+                    continue;
 +                if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
 +                    continue;
 +
@@ -1062,7 +1094,7 @@ index 0000000..0827611
 +    }
 +
 +    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
-+        if (!v4l2_request_format_allowed(i))
++        if (!v4l2_request_format_allowed(avctx, i))
 +            continue;
 +        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
 +            return v4l2_request_set_format(avctx, type, pixelformat, 0);
@@ -1070,7 +1102,7 @@ index 0000000..0827611
 +
 +    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
 +        for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
-+            if (!v4l2_request_format_allowed(i))
++            if (!v4l2_request_format_allowed(avctx, i))
 +                continue;
 +            if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
 +                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0);
