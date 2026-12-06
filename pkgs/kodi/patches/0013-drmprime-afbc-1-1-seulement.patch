@@ -5,21 +5,19 @@ des que le scaler du canal VI est engage la chroma d un flux AFBC arrive a zero
 et l image devient verte (U = V = 0). Le P010 lineaire traverse le meme scaler
 sans defaut.
 
-Ce patch publie la taille d ecran courante dans V4L2_REQUEST_AFBC_MODE avant
+Ce patch publie le mode d affichage courant dans V4L2_REQUEST_AFBC_MODE avant
 l ouverture du decodeur. Le patch FFmpeg v4l2-request ne demande alors l AFBC
 que si la taille du flux coincide avec le mode, c est-a-dire en 1:1.
 
+La source du mode est le CRTC, pas la taille de l interface : Kodi rend son
+interface en 1080p sur un ecran 4K, et WinSystem::GetWidth() renvoie cette
+taille d interface. Mesure du 2026-12-06 : avec GetWidth() le 4K 10 bits partait
+en P010 lineaire (chemin casse au-dela de 2560 px), le plan restait sans
+framebuffer et chaque commit echouait en EBUSY.
+
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
-@@ -20,6 +20,7 @@
- #include "utils/CPUInfo.h"
- #include "utils/StringUtils.h"
- #include "utils/log.h"
-+#include "windowing/WinSystem.h"
- 
- #if defined(HAVE_GBM)
- #include "windowing/gbm/WinSystemGbm.h"
-@@ -292,6 +293,21 @@
+@@ -292,6 +292,29 @@
    CLog::Log(LOGINFO, "CDVDVideoCodecDRMPRIME::{} - using decoder {}", __FUNCTION__,
              pCodec->long_name ? pCodec->long_name : pCodec->name);
  
@@ -27,16 +25,24 @@ que si la taille du flux coincide avec le mode, c est-a-dire en 1:1.
 +   * du canal VI est engage : l image garde sa luminance et devient verte
 +   * (U = V = 0). Le P010 lineaire passe le meme scaler sans defaut. L AFBC
 +   * n est donc demande que si la video est en 1:1 avec le mode d affichage.
-+   * On publie la taille d ecran pour que la selection du format de capture
-+   * (patch FFmpeg v4l2-request) puisse la comparer a la taille du flux.
++   * On lit le mode du CRTC : la taille de l interface n est pas celle de
++   * l ecran (Kodi rend son interface en 1080p sur un ecran 4K).
 +   */
-+  if (CWinSystemBase* winSystem = CServiceBroker::GetWinSystem())
++#if defined(HAVE_GBM)
++  if (auto* winSystem = dynamic_cast<CWinSystemGbm*>(CServiceBroker::GetWinSystem()))
 +  {
-+    char afbcMode[32];
-+    snprintf(afbcMode, sizeof(afbcMode), "%dx%d", winSystem->GetWidth(),
-+             winSystem->GetHeight());
-+    setenv("V4L2_REQUEST_AFBC_MODE", afbcMode, 1);
++    if (auto drm = winSystem->GetDrm())
++    {
++      RESOLUTION_INFO mode = drm->GetCurrentMode();
++      if (mode.iWidth > 0 && mode.iHeight > 0)
++      {
++        char afbcMode[32];
++        snprintf(afbcMode, sizeof(afbcMode), "%dx%d", mode.iWidth, mode.iHeight);
++        setenv("V4L2_REQUEST_AFBC_MODE", afbcMode, 1);
++      }
++    }
 +  }
++#endif
 +
    m_pCodecContext = avcodec_alloc_context3(pCodec);
    if (!m_pCodecContext)
