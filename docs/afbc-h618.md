@@ -327,10 +327,28 @@ Deux autres constats de la même campagne :
   bruit rare et localisé sur la chroma.
 
 Règle retenue : l'AFBC n'est demandé que si **la profondeur est 10 bits** et
-**la taille codée égale le mode d'affichage**. Kodi publie le mode courant dans
+**la taille codée égale le mode d'affichage**. Kodi publie ce mode dans
 `V4L2_REQUEST_AFBC_MODE` (`LxH`) avant d'ouvrir le décodeur ; sans cette
 variable, seule la profondeur décide (comportement inchangé pour les autres
 consommateurs).
+
+Le mode doit venir du **CRTC**, pas de la taille de l'interface :
+`CWinSystemBase::GetWidth()` renvoie la taille du rendu GUI (1080p sur un écran
+4K). Mesure du 2026-12-06 avec `GetWidth()` : le 4K 10 bits partait en P010
+linéaire, le plan restait sans framebuffer et chaque commit échouait en `EBUSY`
+(`WARN_ON(!new_plane_state->fb)` dans `drm_atomic_helper_wait_for_fences`), donc
+plus aucune lecture. Le patch lit `CDRMUtils::GetCurrentMode()`.
+
+Vérification en CLI sur le banc, sans reconstruire Kodi :
+
+```
+$ V4L2_REQUEST_AFBC=1 V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
+    -hwaccel_output_format drm_prime -i clip_4k10.mp4 -f null -
+  v4l2_request_select_capture_format: selecting AFBC capture format AS01
+$ V4L2_REQUEST_AFBC_MODE=1920x1080 …   →  pixelformat=P010
+```
+
+`AS01` est l'AFBC 10 bits, `AS12` l'AFBC 8 bits dans cette série de patches.
 
 Matrice mesurée sur le banc, verdict visuel à chaque fois :
 
