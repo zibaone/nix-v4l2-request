@@ -485,10 +485,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..f4a5adb
+index 0000000..2b2bf75
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1192 @@
+@@ -0,0 +1,1187 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1072,15 +1072,10 @@ index 0000000..f4a5adb
 +
 +        while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
 +            for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
-+                if (!v4l2_request_capture_pixelformats[i].afbc)
++                /* Une seule decision, partagee avec les boucles de repli : la
++                 * profondeur (10 bits seulement) et la largeur. */
++                if (!v4l2_request_format_allowed(avctx, i))
 +                    continue;
-+                /*
-+                 * AFBC 8 bits is not wanted: the linear 8-bit path is correct
-+                 * and cheaper to reason about, while the 8-bit AFBC buffers show
-+                 * their own artefacts (rewritten blocks over moving areas).
-+                 * 10-bit is the case that needs AFBC, because linear P010 breaks
-+                 * beyond 2560 pixels wide (VI scaler line buffer).
-+                 */
 +                if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
 +                    continue;
 +
