@@ -31,6 +31,20 @@ FindHWConfig() de Kodi 21.3 accepte (il exige device_type == DRM) ; il n'y a don
 PAS de type AV_HWDEVICE_TYPE_V4L2REQUEST ici — celui-ci n'apparaît que dans la
 série LibreELEC master (FFmpeg 7+), et `ffmpeg -hwaccels` ne peut pas le lister.
 
+
+Mise a l echelle et AFBC (2026-12-06)
+-------------------------------------
+Sur DE33 le decompresseur AFBC alimente correctement le melangeur en 1:1, mais
+des que le scaler du canal VI est engage la chroma d un flux AFBC arrive a
+zero : l image garde sa luminance et devient verte (U = V = 0). Le P010 lineaire
+traverse le meme scaler sans defaut, et l AFBC 8 bits ne montre qu un bruit rare
+de chroma.
+
+L AFBC n est donc demande que lorsque la taille capturee coincide avec le mode
+d affichage, c est-a-dire en 1:1. Kodi exporte le mode courant dans
+V4L2_REQUEST_AFBC_MODE ("LxH") avant d ouvrir le decodeur ; variable absente ou
+illisible = aucune restriction, comportement inchange.
+
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
 --- a/configure
@@ -429,10 +443,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..813c1b3
+index 0000000..f1ce090
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1148 @@
+@@ -0,0 +1,1173 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -935,6 +949,30 @@ index 0000000..813c1b3
 +    return env && env[0] && strcmp(env, "0");
 +}
 +
++/*
++ * AFBC only when the capture size matches the display mode.
++ *
++ * On DE33 the AFBC decompressor feeds the blender correctly (1:1 scanout is
++ * clean), but as soon as the VI channel scaler is engaged the chroma of an
++ * AFBC stream arrives as zero: the picture keeps its luma and turns green
++ * (U = V = 0). Linear P010 through that same scaler is clean, and 8-bit AFBC
++ * only shows rare chroma noise. Scaling therefore stays on the linear path,
++ * and AFBC is kept where it costs nothing: a 1:1 scanout.
++ *
++ * Kodi exports the current display mode in V4L2_REQUEST_AFBC_MODE ("WxH")
++ * before opening the decoder. Unset means "no restriction".
++ */
++static int v4l2_request_afbc_matches_mode(AVCodecContext *avctx)
++{
++    const char *mode = getenv("V4L2_REQUEST_AFBC_MODE");
++    int mode_w, mode_h;
++
++    if (!mode || sscanf(mode, "%dx%d", &mode_w, &mode_h) != 2)
++        return 1;
++
++    return avctx->coded_width == mode_w && avctx->coded_height == mode_h;
++}
++
 +static int v4l2_request_format_allowed(int index)
 +{
 +    return !v4l2_request_capture_pixelformats[index].afbc ||
@@ -971,7 +1009,8 @@ index 0000000..813c1b3
 +     * enumeration first; the driver only lists an AFBC fourcc for a matching
 +     * depth and codec, so no other stream changes path.
 +     */
-+    if (v4l2_request_afbc_enabled()) {
++    if (v4l2_request_afbc_enabled() &&
++        v4l2_request_afbc_matches_mode(avctx)) {
 +        struct v4l2_fmtdesc afbc_fmtdesc = {
 +            .index = 0,
 +            .type = type,
