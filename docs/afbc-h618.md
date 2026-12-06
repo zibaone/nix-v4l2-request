@@ -308,3 +308,35 @@ façon aucun plan vidéo (`FindVideoPlane` échoue dès l'init sur `NV12` linéa
 les six plans du device étant RGB seulement) — voir `docs/afbc-kodi.md` §2 et
 §4. La valeur « 19 s » de la référence est confirmée en ordre de grandeur
 (16,7-17,3 s avec cette méthode).
+
+## 7. Restriction au 10 bits en 1:1 (2026-12-06)
+
+Le décompresseur AFBC du DE33 alimente correctement le mélangeur en 1:1, mais
+dès que le **scaler du canal VI** est engagé, la chroma d'un flux AFBC arrive à
+zéro : l'image garde sa luminance et devient verte (U = V = 0). Le P010 linéaire
+traverse le même scaler sans défaut, ce qui écarte le scaler et le format.
+
+Deux autres constats de la même campagne :
+
+- **AFBC 8 bits** : sur un aplat en mouvement, un rectangle gris devient bruité
+  avec du rose. Le linéaire 8 bits est correct et ne coûte rien de plus, donc
+  l'AFBC 8 bits n'est pas utilisé.
+- **Masques de couleur 10 bits** : `COLOR0`/`COLOR1` doivent valoir
+  `0x000003ff` et `0x03ff03ff` (masques de composantes 10 bits). Ils remplissent
+  les blocs vides du mode sparse ; une valeur 8 bits laissée en place produit un
+  bruit rare et localisé sur la chroma.
+
+Règle retenue : l'AFBC n'est demandé que si **la profondeur est 10 bits** et
+**la taille codée égale le mode d'affichage**. Kodi publie le mode courant dans
+`V4L2_REQUEST_AFBC_MODE` (`LxH`) avant d'ouvrir le décodeur ; sans cette
+variable, seule la profondeur décide (comportement inchangé pour les autres
+consommateurs).
+
+Matrice mesurée sur le banc, verdict visuel à chaque fois :
+
+| Contenu | Chemin | Résultat |
+|---|---|---|
+| 4K 10 bits | AFBC 1:1 | propre |
+| 1080p 10 bits | P010 linéaire + scaler | propre, 29 img/s |
+| 1080p 8 bits | linéaire + scaler | propre |
+| 4K 8 bits | linéaire | propre |
