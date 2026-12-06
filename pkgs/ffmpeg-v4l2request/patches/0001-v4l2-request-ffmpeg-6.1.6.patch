@@ -45,6 +45,25 @@ d affichage, c est-a-dire en 1:1. Kodi exporte le mode courant dans
 V4L2_REQUEST_AFBC_MODE ("LxH") avant d ouvrir le decodeur ; variable absente ou
 illisible = aucune restriction, comportement inchange.
 
+
+AFBC restreint au 10 bits en 1:1 (2026-12-06)
+---------------------------------------------
+Sur DE33 le decompresseur AFBC alimente correctement le melangeur en 1:1, mais
+des que le scaler du canal VI est engage la chroma d un flux AFBC arrive a zero
+et l image devient verte (U = V = 0). Le P010 lineaire traverse le meme scaler
+sans defaut.
+
+L AFBC n est donc demande que dans le seul cas ou il est necessaire : du 10 bits
+en 1:1 avec le mode d affichage. Le 10 bits plus large que 2560 en lineaire
+casse (buffer de ligne du scaler VI), d ou l AFBC ; le 8 bits lineaire est
+correct, et l AFBC 8 bits garde ses propres artefacts sur les aplats en
+mouvement.
+
+Kodi exporte le mode courant dans V4L2_REQUEST_AFBC_MODE ("LxH") avant d ouvrir
+le decodeur ; la selection du format de capture compare la taille codee a ce
+mode. Variable absente ou illisible : aucune restriction sur la taille, et la
+profondeur reste seule a decider.
+
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
 --- a/configure
@@ -443,10 +462,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..f1ce090
+index 0000000..0827611
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1173 @@
+@@ -0,0 +1,1183 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1019,6 +1038,16 @@ index 0000000..f1ce090
 +        while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
 +            for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
 +                if (!v4l2_request_capture_pixelformats[i].afbc)
++                    continue;
++                /*
++                 * AFBC 8 bits is not wanted: the linear 8-bit path is correct
++                 * and cheaper to reason about, while the 8-bit AFBC buffers show
++                 * their own artefacts (rewritten blocks over moving areas).
++                 * 10-bit is the case that needs AFBC, because linear P010 breaks
++                 * beyond 2560 pixels wide (VI scaler line buffer).
++                 */
++                if (v4l2_request_capture_pixelformats[i].drm_format !=
++                    DRM_FORMAT_YUV420_10BIT)
 +                    continue;
 +                if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
 +                    continue;
