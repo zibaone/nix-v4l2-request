@@ -24,6 +24,14 @@
 # Corollaire : ne jamais surcharger un paquet feuille sous prétexte qu'il est
 # « dans l'arbre de kodi » — vérifier d'abord qu'il y est vraiment.
 final: prev: {
+  # cwiid (telecommande Wii) : ne compile plus depuis source (bison produit
+  # conf.tab.h alors que conf.h inclut y.tab.h) et ne sert a rien dans un
+  # kiosque. Stub, comme mesa-demos : kodi desactive la fonctionnalite.
+  cwiid = prev.runCommand "cwiid-stub" { } ''
+    mkdir -p $out/lib
+    echo "cwiid retire (nix-v4l2-request) — retirer l'overlay pour l'avoir" > $out/README
+  '';
+
   # outil de test OpenGL, tiré par kodi sans être utilisé à l'exécution.
   mesa-demos = prev.runCommand "mesa-demos-stub" { } ''
     mkdir -p $out/bin
