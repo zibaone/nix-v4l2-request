@@ -11,7 +11,15 @@ que si la taille du flux coincide avec le mode, c est-a-dire en 1:1.
 
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
-@@ -292,6 +292,21 @@
+@@ -20,6 +20,7 @@
+ #include "utils/CPUInfo.h"
+ #include "utils/StringUtils.h"
+ #include "utils/log.h"
++#include "windowing/WinSystem.h"
+ 
+ #if defined(HAVE_GBM)
+ #include "windowing/gbm/WinSystemGbm.h"
+@@ -292,6 +293,21 @@
    CLog::Log(LOGINFO, "CDVDVideoCodecDRMPRIME::{} - using decoder {}", __FUNCTION__,
              pCodec->long_name ? pCodec->long_name : pCodec->name);
  
