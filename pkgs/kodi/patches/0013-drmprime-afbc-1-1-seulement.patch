@@ -17,7 +17,7 @@ framebuffer et chaque commit echouait en EBUSY.
 
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
-@@ -292,6 +292,29 @@
+@@ -292,6 +292,30 @@
    CLog::Log(LOGINFO, "CDVDVideoCodecDRMPRIME::{} - using decoder {}", __FUNCTION__,
              pCodec->long_name ? pCodec->long_name : pCodec->name);
  
@@ -29,7 +29,8 @@ framebuffer et chaque commit echouait en EBUSY.
 +   * l ecran (Kodi rend son interface en 1080p sur un ecran 4K).
 +   */
 +#if defined(HAVE_GBM)
-+  if (auto* winSystem = dynamic_cast<CWinSystemGbm*>(CServiceBroker::GetWinSystem()))
++  if (auto* winSystem = dynamic_cast<KODI::WINDOWING::GBM::CWinSystemGbm*>(
++          CServiceBroker::GetWinSystem()))
 +  {
 +    if (auto drm = winSystem->GetDrm())
 +    {
