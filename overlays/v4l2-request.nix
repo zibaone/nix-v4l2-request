@@ -24,14 +24,6 @@
 # Corollaire : ne jamais surcharger un paquet feuille sous prétexte qu'il est
 # « dans l'arbre de kodi » — vérifier d'abord qu'il y est vraiment.
 final: prev: {
-  # cwiid (telecommande Wii) : ne compile plus depuis source (bison produit
-  # conf.tab.h alors que conf.h inclut y.tab.h) et ne sert a rien dans un
-  # kiosque. Stub, comme mesa-demos : kodi desactive la fonctionnalite.
-  cwiid = prev.runCommand "cwiid-stub" { } ''
-    mkdir -p $out/lib
-    echo "cwiid retire (nix-v4l2-request) — retirer l'overlay pour l'avoir" > $out/README
-  '';
-
   # outil de test OpenGL, tiré par kodi sans être utilisé à l'exécution.
   mesa-demos = prev.runCommand "mesa-demos-stub" { } ''
     mkdir -p $out/bin
@@ -47,6 +39,12 @@ final: prev: {
   # cwiid (Wiimote) : seul wmgui (GUI GTK2, ~27 Mo) est inutile.
   # wminput/lswm/libcwiid restent intacts.
   cwiid = prev.cwiid.overrideAttrs (old: {
+    # Ne compile plus depuis source : conf.h inclut y.tab.h alors que bison
+    # produit conf.tab.h (nixpkgs passe « bison -d conf.y »). On genere le nom
+    # attendu avant la compilation.
+    preBuild = (old.preBuild or "") + ''
+      ( cd common && bison -d -o y.tab.c conf.y ) 2>/dev/null || true
+    '';
     postFixup = (old.postFixup or "") + ''
       rm -f $out/bin/wmgui
     '';
