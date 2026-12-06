@@ -39,13 +39,6 @@ final: prev: {
   # cwiid (Wiimote) : seul wmgui (GUI GTK2, ~27 Mo) est inutile.
   # wminput/lswm/libcwiid restent intacts.
   cwiid = prev.cwiid.overrideAttrs (old: {
-    # Ne compile plus depuis source : conf.h inclut y.tab.h alors que bison
-    # produit conf.tab.h (nixpkgs passe « bison -d conf.y »). On genere le nom
-    # attendu avant la compilation.
-    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.bison ];
-    preBuild = (old.preBuild or "") + ''
-      ( cd common && bison -y -d conf.y )
-    '';
     postFixup = (old.postFixup or "") + ''
       rm -f $out/bin/wmgui
     '';
