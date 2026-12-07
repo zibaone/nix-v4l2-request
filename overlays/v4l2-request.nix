@@ -35,16 +35,4 @@ final: prev: {
   libdecor = prev.libdecor.overrideAttrs (old: {
     mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dgtk=disabled" ];
   });
-
-  # cwiid (Wiimote) : seul wmgui (GUI GTK2, ~27 Mo) est inutile.
-  # wminput/lswm/libcwiid restent intacts.
-  cwiid = prev.cwiid.overrideAttrs (old: {
-    # Sans bison dans le PATH, $(YACC) est vide : la regle « y.tab.h: parser.c »
-    # du Makefile ne produit rien et wminput/conf.h echoue sur son include.
-    # Le Makefile sait deja faire le reste, il ne manquait que l outil.
-    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.bison ];
-    postFixup = (old.postFixup or "") + ''
-      rm -f $out/bin/wmgui
-    '';
-  });
 }
