@@ -69,7 +69,6 @@ in
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
-      ./patches/0014-videolayerbridge-journaliser-addfb.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -166,6 +165,19 @@ in
       awk '/if \(videoLayer\)/{v=1} v&&/OUT_FENCE_PTR/{found=1} END{exit !found}' \
         xbmc/windowing/gbm/drm/DRMAtomic.cpp \
         || { echo "0011 : la fence de sortie n'est pas reservee au plan video" >&2; exit 1; }
+
+      # 0014 : journaliser fourcc, taille, plans, modificateur et flags juste
+      # avant drmModeAddFB2WithModifiers, point de bascule du tampon decode vers
+      # le plan DRM. Un diff ne s applique plus ici : 0007 et 0011 ont deja
+      # reecrit ce bloc (hunk en echec a la ligne 117). Le saut de ligne vient
+      # d un ANSI-C quoting, car dans une chaine Nix le \n reste litteral.
+      substituteInPlace \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        --replace-fail '  // add the video frame FB' \
+        $'  CLog::Log(LOGINFO, "CVideoLayerBridgeDRMPRIME::Map fourcc=0x{:x} {}x{} planes={} modifier=0x{:x} flags=0x{:x} crop={}+{}", layer->format, buffer->GetWidth(), buffer->GetHeight(), layer->nb_planes, modifier[0], flags, buffer->GetXOffset(), buffer->GetYOffset());\n  // add the video frame FB'
+      grep -q 'VideoLayerBridgeDRMPRIME::Map fourcc=' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        || { echo "0014 : le journal AddFB2 est absent" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
