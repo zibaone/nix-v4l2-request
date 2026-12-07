@@ -185,8 +185,8 @@ in
       # le verdict de la garde 0010 et la selection de plan.
       substituteInPlace \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
-        --replace-fail '    buf->ReleaseDescriptor();' \
-        $'    buf->ReleaseDescriptor();\n\n    CLog::Log(LOGINFO,\n              "CRendererDRMPRIME::Create format=0x{:x} modifier=0x{:x} size={}x{} linear10={}",\n              format, modifier, buf->GetWidth(), buf->GetHeight(),\n              modifier == DRM_FORMAT_MOD_LINEAR &&\n                  (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&\n                  buf->GetWidth() > 2560);'
+        --replace-fail '    uint64_t modifier = desc->objects[0].format_modifier;' \
+        $'    uint64_t modifier = desc->objects[0].format_modifier;\n\n    CLog::Log(LOGINFO,\n              "CRendererDRMPRIME::Create format=0x{:x} modifier=0x{:x} size={}x{} linear10={}",\n              format, modifier, buf->GetWidth(), buf->GetHeight(),\n              modifier == DRM_FORMAT_MOD_LINEAR &&\n                  (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&\n                  buf->GetWidth() > 2560);'
       substituteInPlace \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
         --replace-fail '    if (!drm->FindVideoPlane(format, modifier))' \
