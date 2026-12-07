@@ -178,6 +178,22 @@ in
       grep -q 'VideoLayerBridgeDRMPRIME::Map fourcc=' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0014 : le journal AddFB2 est absent" >&2; exit 1; }
+
+      # 0015 : la fabrique du renderer natif, ou le tampon 10 bits est refuse
+      # avant Map(). En 10 bits, aucune ligne Map n apparait : Create() retourne
+      # nullptr plus tot. On journalise le fourcc, le modificateur, la taille,
+      # le verdict de la garde 0010 et la selection de plan.
+      substituteInPlace \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        --replace-fail '    buf->ReleaseDescriptor();' \
+        $'    buf->ReleaseDescriptor();\n\n    CLog::Log(LOGINFO,\n              "CRendererDRMPRIME::Create format=0x{:x} modifier=0x{:x} size={}x{} linear10={}",\n              format, modifier, buf->GetWidth(), buf->GetHeight(),\n              modifier == DRM_FORMAT_MOD_LINEAR &&\n                  (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&\n                  buf->GetWidth() > 2560);'
+      substituteInPlace \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        --replace-fail '    if (!drm->FindVideoPlane(format, modifier))' \
+        $'    bool found = drm->FindVideoPlane(format, modifier);\n    CLog::Log(LOGINFO, "CRendererDRMPRIME::Create findPlane={}", found);\n    if (!found)'
+      grep -q 'CRendererDRMPRIME::Create format=0x' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        || { echo "0015 : le journal de Create est absent" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
