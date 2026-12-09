@@ -127,7 +127,10 @@
           # le signale : les fourcc `AS01`/`AS12` viennent d'un uapi que les
           # linux-headers de nixpkgs ne définissent pas, et les entrées de la
           # table de capture étaient sous `#if defined(...)`. Un build vert ne
-          # prouve donc rien ici — on relit la bibliothèque produite.
+          # prouve donc rien ici — on relit la bibliothèque produite. Depuis
+          # 0005, le hwdevice DRM lit la clé `afbc_mode` du dictionnaire
+          # d'av_hwdevice_ctx_create() : sans elle dans libavutil, Kodi publie
+          # un mode que personne ne lit et l'AFBC n'est jamais choisi.
           afbc-fourcc =
             pkgs.runCommand "check-ffmpeg-afbc-fourcc"
               {
@@ -147,6 +150,19 @@
                 done
                 if [ "$found" = 0 ]; then
                   echo "aucune libavcodec.so.* dans $so/lib" >&2
+                  exit 1
+                fi
+                found=0
+                for f in $so/lib/libavutil.so.*; do
+                  [ -f "$f" ] || continue
+                  found=1
+                  if ! grep -aq "afbc_mode" "$f"; then
+                    echo "afbc_mode absent de $f : le hwdevice DRM ne lit pas l'option" >&2
+                    exit 1
+                  fi
+                done
+                if [ "$found" = 0 ]; then
+                  echo "aucune libavutil.so.* dans $so/lib" >&2
                   exit 1
                 fi
                 touch $out

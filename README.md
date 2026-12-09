@@ -164,7 +164,7 @@ plus qu'un cache pour une architecture abandonnée.
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
 | `nix flake check` (formatage inclus) | bloque la CI et protège `master` |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
-| **AFBC `AS01` 4K50 HEVC Main10** (Zero 3, `V4L2_REQUEST_AFBC=1`) | **mesuré** : `AS01` négocié, 62,2 img/s contre 20,5 en P010 (3 passes, IRQ +1200) ; voir `docs/afbc-h618.md` |
+| **AFBC `AS01` 4K50 HEVC Main10** (Zero 3) | **mesuré** : `AS01` négocié, 62,2 img/s contre 20,5 en P010 (3 passes, IRQ +1200) ; sélection par flux depuis 0013 (10 bits, taille codée == mode du CRTC) ; voir `docs/afbc-h618.md` |
 | **affichage Kodi VP9** | image avec le patch 0006 ; `wa` 30-44 % → patch retiré ; fencing noyau spécifié |
 
 Ce qui est mesuré (Zero 3, noyau 7.0.14 + patch cedrus VP9) :
@@ -180,8 +180,9 @@ Ce qui reste ouvert :
 - l'affichage Kodi du VP9 sans lag : fencing VPU↔GPU, voir la spec ;
 - le VP9 10-bit (P010/AFBC, patch 0413) ;
 - le 4K50 HEVC Main10 : décodeur **mesuré temps réel en AFBC** (62,2 img/s,
-  `AS01`, drapeau `V4L2_REQUEST_AFBC=1`) ; restent l'import AFBC de Kodi et la
-  mesure Kodi correspondante (voir `docs/afbc-h618.md`) ;
+  `AS01`) ; l'import AFBC de Kodi (0006/0007) et le choix par flux (0013) sont
+  en place, le rendu natif dépend d'un plan DRM qui annonce le modificateur
+  (voir `docs/afbc-kodi.md` §2) ;
 - les mesures Kodi par codec (les non-régressions ffmpeg sont faites).
 
 ## Provenance, auteurs, licences

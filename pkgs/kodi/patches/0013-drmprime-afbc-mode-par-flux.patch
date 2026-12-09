@@ -1,0 +1,145 @@
+Choix AFBC par flux : publier le mode du CRTC sur le hwdevice DRM (règle 0013).
+
+Jusqu'ici l'AFBC était piloté par des variables d'environnement globales au
+processus (V4L2_REQUEST_AFBC, V4L2_REQUEST_AFBC_MODE) et, côté FFmpeg, par un
+seuil de largeur (coded_width > 2560). Deux défauts :
+
+  - le seuil ne dit rien du 1:1. Un flux 4K 10 bits affiché sur un écran 1080p
+    est mis à l'échelle ; l'AFBC y est faux (le scaler du canal VI ramène la
+    chroma à zéro, image verte) alors que le seuil le choisissait quand même ;
+  - une variable d'environnement est un état global : elle ne peut pas décrire
+    deux flux simultanés, ni changer d'un flux à l'autre sans une fenêtre de
+    course entre le thread qui la pose et le thread vidéo qui ouvre le
+    décodeur.
+
+Ce patch fait la décision dans CDVDVideoCodecDRMPRIME::Open(), par flux, et la
+transporte comme option du hwdevice DRM créé pour ce décodeur
+(`afbc_mode=WxH`, lue par FFmpeg dans av_hwdevice_ctx_create()). Rien n'est
+partagé entre flux : chaque Open() a son propre hwdevice.
+
+La règle est celle mesurée le 2026-12-06 (docs/afbc-h618.md §7) : l'AFBC n'est
+demandé que si la profondeur est 10 bits (côté FFmpeg, la table de capture
+n'expose que AS01 en 10 bits) **et** si la taille codée égale le mode du CRTC.
+Le mode doit venir du CRTC, pas de la taille de rendu de la GUI :
+
+  - `CWinSystemBase::GetWidth()` renvoie la taille du rendu GUI (1080p sur un
+    écran 4K). Mesuré le 2026-12-06 : avec GetWidth(), le 4K 10 bits partait en
+    P010 linéaire, le plan restait sans framebuffer et chaque commit échouait
+    en EBUSY (WARN_ON(!new_plane_state->fb) dans
+    drm_atomic_helper_wait_for_fences), donc plus aucune lecture ;
+  - `CDRMUtils::GetCurrentMode()` retourne un RESOLUTION_INFO et déréférence
+    m_mode sans garde. On ajoute GetVideoMode(), qui lit hdisplay/vdisplay du
+    mode courant et échoue proprement tant que le mode n'est pas connu.
+
+Quand la condition n'est pas remplie, aucune option n'est posée : FFmpeg garde
+le P010 linéaire, et la garde 0010 (10 bits linéaire > 2560 → GLES) reste le
+filet pour le cas 4K 10 bits mis à l'échelle, que le scaler VI ne sait pas
+traverser en P010.
+
+Ce patch ne réintroduit pas 0012 : la règle 0012 testait le fourcc P010 pour
+détecter l'AFBC, alors qu'un tampon AFBC 10 bits porte DRM_FORMAT_YUV420_10BIT
+(YU10, 0x30315559) dans le descripteur DRM. Le test de profondeur est fait par
+FFmpeg sur drm_format == DRM_FORMAT_YUV420_10BIT, pas sur le fourcc V4L2.
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+index 484ac01..bfb2bbe 100644
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -23,6 +23,7 @@
+ 
+ #if defined(HAVE_GBM)
+ #include "windowing/gbm/WinSystemGbm.h"
++#include "windowing/gbm/drm/DRMUtils.h"
+ #endif
+ 
+ extern "C"
+@@ -300,6 +301,7 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+   {
+     const char* type = av_hwdevice_get_type_name(pConfig->device_type);
+     const char* device = nullptr;
++    AVDictionary* deviceOpts = nullptr;
+ 
+     if (pConfig->device_type == AV_HWDEVICE_TYPE_DRM)
+     {
+@@ -319,6 +321,26 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+ 
+         if (!device)
+           device = drm->GetRenderDevicePath();
++
++        // AFBC n'est correct qu'en 1:1. Le decompresseur AFBC du DE33 alimente
++        // le melangeur sans defaut, mais des que le scaler du canal VI est
++        // engage la chroma d'un flux AFBC arrive a zero (image verte). On ne
++        // publie donc le mode du CRTC — pas la taille de rendu de la GUI, qui
++        // vaut 1080p sur un ecran 4K — que si le flux decode fait exactement
++        // cette taille. FFmpeg recompare la taille codee et garde le P010
++        // lineaire sinon ; la garde 0010 renvoie ce P010 large au GLES.
++        unsigned int modeWidth = 0;
++        unsigned int modeHeight = 0;
++        if (drm->GetVideoMode(modeWidth, modeHeight) && hints.width > 0 && hints.height > 0 &&
++            static_cast<unsigned int>(hints.width) == modeWidth &&
++            static_cast<unsigned int>(hints.height) == modeHeight)
++        {
++          av_dict_set(&deviceOpts, "afbc_mode",
++                      StringUtils::Format("{}x{}", modeWidth, modeHeight).c_str(), 0);
++          CLog::Log(LOGDEBUG,
++                    "CDVDVideoCodecDRMPRIME::{} - AFBC 1:1, coded size matches mode {}x{}",
++                    __FUNCTION__, modeWidth, modeHeight);
++        }
+       }
+ #endif
+ 
+@@ -328,11 +350,14 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+     }
+ 
+     CLog::Log(LOGDEBUG,
+-              "CDVDVideoCodecDRMPRIME::{} - creating {} hwdevice context using device: {}",
+-              __FUNCTION__, type ? type : "unknown", device ? device : "(null)");
+-
+-    if (av_hwdevice_ctx_create(&m_pCodecContext->hw_device_ctx, pConfig->device_type,
+-                               device, nullptr, 0) < 0)
++              "CDVDVideoCodecDRMPRIME::{} - creating {} hwdevice context using device: {}{}",
++              __FUNCTION__, type ? type : "unknown", device ? device : "(null)",
++              deviceOpts ? " (afbc_mode)" : "");
++
++    int ret = av_hwdevice_ctx_create(&m_pCodecContext->hw_device_ctx, pConfig->device_type,
++                                     device, deviceOpts, 0);
++    av_dict_free(&deviceOpts);
++    if (ret < 0)
+     {
+       CLog::Log(
+           LOGERROR,
+diff --git a/xbmc/windowing/gbm/drm/DRMUtils.cpp b/xbmc/windowing/gbm/drm/DRMUtils.cpp
+index 3530a1b..7478def 100644
+--- a/xbmc/windowing/gbm/drm/DRMUtils.cpp
++++ b/xbmc/windowing/gbm/drm/DRMUtils.cpp
+@@ -776,6 +776,16 @@ RESOLUTION_INFO CDRMUtils::GetCurrentMode()
+   return GetResolutionInfo(m_mode);
+ }
+ 
++bool CDRMUtils::GetVideoMode(unsigned int& width, unsigned int& height) const
++{
++  if (!m_mode)
++    return false;
++
++  width = m_mode->hdisplay;
++  height = m_mode->vdisplay;
++  return true;
++}
++
+ std::vector<RESOLUTION_INFO> CDRMUtils::GetModes()
+ {
+   std::vector<RESOLUTION_INFO> resolutions;
+diff --git a/xbmc/windowing/gbm/drm/DRMUtils.h b/xbmc/windowing/gbm/drm/DRMUtils.h
+index b99a6dc..de7c29e 100644
+--- a/xbmc/windowing/gbm/drm/DRMUtils.h
++++ b/xbmc/windowing/gbm/drm/DRMUtils.h
+@@ -57,6 +57,9 @@ public:
+   std::vector<std::string> GetConnectedConnectorNames();
+ 
+   virtual RESOLUTION_INFO GetCurrentMode();
++  // Mode du CRTC (hdisplay/vdisplay), pas la resolution de rendu de la GUI.
++  // Faux tant que le mode n'est pas connu.
++  bool GetVideoMode(unsigned int& width, unsigned int& height) const;
+   virtual std::vector<RESOLUTION_INFO> GetModes();
+   virtual bool SetMode(const RESOLUTION_INFO& res);
+ 

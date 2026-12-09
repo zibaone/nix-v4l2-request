@@ -327,26 +327,37 @@ Deux autres constats de la même campagne :
   bruit rare et localisé sur la chroma.
 
 Règle retenue : l'AFBC n'est demandé que si **la profondeur est 10 bits** et
-**la taille codée égale le mode d'affichage**. Kodi publie ce mode dans
-`V4L2_REQUEST_AFBC_MODE` (`LxH`) avant d'ouvrir le décodeur ; sans cette
-variable, seule la profondeur décide (comportement inchangé pour les autres
-consommateurs).
+**la taille codée égale le mode d'affichage**. Le choix est **par flux** :
+`CDVDVideoCodecDRMPRIME::Open()` publie le mode du CRTC sur le hwdevice DRM
+qu'il crée pour ce décodeur (`afbc_mode=WxH`, lu par FFmpeg dans
+`av_hwdevice_ctx_create()`), et seulement si les dimensions du flux égales
+celles du mode. FFmpeg recompare ensuite la taille codée à cette valeur ; sans
+option — ou si elle ne correspond pas — il garde le P010 linéaire. C'est le
+patch Kodi 0013 et le patch FFmpeg 0005.
 
 Le mode doit venir du **CRTC**, pas de la taille de l'interface :
 `CWinSystemBase::GetWidth()` renvoie la taille du rendu GUI (1080p sur un écran
 4K). Mesure du 2026-12-06 avec `GetWidth()` : le 4K 10 bits partait en P010
 linéaire, le plan restait sans framebuffer et chaque commit échouait en `EBUSY`
 (`WARN_ON(!new_plane_state->fb)` dans `drm_atomic_helper_wait_for_fences`), donc
-plus aucune lecture. Le patch lit `CDRMUtils::GetCurrentMode()`.
+plus aucune lecture. Le patch lit `CDRMUtils::GetVideoMode()`
+(`hdisplay`/`vdisplay` du mode courant, faux tant que le mode n'est pas connu) ;
+il n'utilise pas `GetCurrentMode()`, qui déréférence `m_mode` sans garde.
 
-Vérification en CLI sur le banc, sans reconstruire Kodi :
+Vérification en CLI sur le banc, sans reconstruire Kodi (le banc ne passe pas
+par le hwdevice de Kodi : la variable d'environnement porte le même
+renseignement) :
 
 ```
-$ V4L2_REQUEST_AFBC=1 V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
+$ V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
     -hwaccel_output_format drm_prime -i clip_4k10.mp4 -f null -
   v4l2_request_select_capture_format: selecting AFBC capture format AS01
 $ V4L2_REQUEST_AFBC_MODE=1920x1080 …   →  pixelformat=P010
 ```
+
+`V4L2_REQUEST_AFBC=0` reste un veto absolu (déploiement sans AFBC). Sans aucun
+mode, l'AFBC n'est jamais demandé — avant 0005, la profondeur seule suffisait
+dès que `V4L2_REQUEST_AFBC=1` était posé.
 
 `AS01` est l'AFBC 10 bits, `AS12` l'AFBC 8 bits dans cette série de patches.
 

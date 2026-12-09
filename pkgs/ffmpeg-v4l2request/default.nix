@@ -59,6 +59,16 @@ let
       # max slices, 800 ») avant la moindre image. Aligner l'array sur la
       # capacité réelle du driver.
       ./patches/0004-v4l2-request-hevc-max-slices.patch
+      # 0005 : le choix AFBC devient une propriété du hwdevice DRM
+      # (`afbc_mode=WxH`, lue dans av_hwdevice_ctx_create), donc par flux, et
+      # la sélection exige la taille codée == ce mode au lieu du seuil
+      # « largeur > 2560 ». Le seuil choisissait l'AFBC pour du 4K 10 bits mis
+      # à l'échelle, où le scaler VI ramène la chroma à zéro (image verte).
+      # Sans mode, l'AFBC n'est plus demandé : P010 linéaire, et la garde 0010
+      # de Kodi renvoie le 10 bits linéaire large au GLES. V4L2_REQUEST_AFBC=0
+      # reste un veto, V4L2_REQUEST_AFBC_MODE reste lu pour les bancs en ligne
+      # de commande.
+      ./patches/0005-v4l2-request-afbc-mode-par-flux.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [

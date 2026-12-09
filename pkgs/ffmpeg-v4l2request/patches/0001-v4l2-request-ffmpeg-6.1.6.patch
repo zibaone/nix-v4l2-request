@@ -87,6 +87,12 @@ essaye puis abandonne : Kodi repond avec la taille de rendu de son interface
 casse. Vetos possibles : V4L2_REQUEST_AFBC=0 desactive l AFBC, la valeur par
 defaut reste inchangee pour les autres consommateurs.
 
+NOTE (0005) : ce seuil de largeur est remplace par la regle 1:1 du patch
+0005-v4l2-request-afbc-mode-par-flux.patch. L AFBC n est plus demande que si la
+taille codee egale le mode publie par le lecteur sur le hwdevice DRM
+(afbc_mode), et sans mode il n est jamais demande. Le bloc ci-dessus reste
+comme historique de la mesure.
+
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
 --- a/configure

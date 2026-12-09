@@ -1,0 +1,229 @@
+Choix AFBC par flux : option « afbc_mode » du hwdevice DRM (règle 0013).
+
+La sélection AFBC de la série 0001 se décidait sur la seule largeur codée
+(coded_width > 2560) et sur des variables d'environnement globales. Le seuil ne
+teste pas le 1:1 : un flux 4K 10 bits affiché sur un écran 1080p est mis à
+l'échelle, et l'AFBC y est faux — le scaler du canal VI ramène la chroma à zéro
+(image verte). La variable d'environnement, elle, ne peut pas décrire deux flux
+simultanés.
+
+Ce patch remplace les deux par une propriété du hwdevice DRM, donc par flux :
+
+  - `AVDRMDeviceContext` gagne `afbc_mode` (« WxH » ou NULL) ;
+  - `drm_device_create()` lit la clé `afbc_mode` du dictionnaire passé à
+    `av_hwdevice_ctx_create()` ; le mode est recopié dans le contexte et libéré
+    avec lui. La clé est propre à ce hwdevice, aucun autre consommateur ne la
+    lit ;
+  - `v4l2_request_afbc_needed()` compare la taille codée au mode : AFBC
+    seulement si les deux dimensions sont égales. Mode absent, illisible ou
+    différent → P010 linéaire, et la garde 0010 de Kodi renvoie le 10 bits
+    linéaire large au GLES.
+
+Les variables d'environnement restent honorées pour les bancs en ligne de
+commande, qui créent le hwdevice implicitement :
+`V4L2_REQUEST_AFBC_MODE="WxH"` porte le même renseignement, et
+`V4L2_REQUEST_AFBC=0` reste un veto absolu pour un déploiement sans AFBC.
+Sans mode, l'AFBC n'est plus demandé du tout : c'est le changement de
+comportement, et il est voulu — le mode est la seule preuve du 1:1.
+
+Le test de profondeur reste celui de 0001 : `v4l2_request_format_allowed()`
+n'autorise une entrée AFBC que si `drm_format == DRM_FORMAT_YUV420_10BIT`
+(YU10, 0x30315559). L'AFBC 10 bits ne porte pas le fourcc P010.
+
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 2b2bf75..2bac33e 100644
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -20,6 +20,7 @@
+ #include <fcntl.h>
+ #include <libudev.h>
+ #include <linux/media.h>
++#include <stdio.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -488,47 +489,66 @@ static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type typ
+ }
+ 
+ /*
+- * AFBC capture is opt-in. The decoder can write AS01/AS12, but a consumer that
+- * is not AFBC-aware -- Kodi 21.3 without the DRM PRIME scanout patch -- shows
+- * garbage for those buffers. Default off keeps every existing path identical;
+- * set V4L2_REQUEST_AFBC=1 to let the capture format selection prefer AFBC.
+- */
+-static int v4l2_request_afbc_enabled(void)
+-{
+-    const char *env = getenv("V4L2_REQUEST_AFBC");
+-
+-    return env && env[0] && strcmp(env, "0");
+-}
+-
+-/*
+- * AFBC is only needed, and only safe, above 2560 pixels wide.
++ * AFBC capture is only used when the player states that the decoder output will
++ * be scanned out 1:1.
+  *
+  * On DE33 the AFBC decompressor feeds the blender correctly at 1:1: the picture
+  * is clean. But as soon as the VI channel scaler is engaged, the chroma of an
+  * AFBC stream arrives as zero: the picture keeps its luma and turns green
+  * (U = V = 0). Linear P010 goes through that same scaler without any defect.
+  *
+- * Linear breaks the other way: a P010 line wider than the VI scaler line buffer
+- * (2560 pixels) produces horizontal lines. So:
+- *   - 10-bit wider than 2560 -> AFBC, which is the only working path there
+- *   - everything else        -> linear, which is correct and cheaper
+- * 8-bit AFBC is never used: it brings nothing over linear 8-bit and shows its
+- * own artefacts over moving flat areas.
+- *
+- * The rule is deliberately based on the coded size alone. Reading the display
+- * mode was tried and abandoned: Kodi answers with the size of its GUI render
+- * (1080p on a 4K screen), which sent 4K 10-bit down the broken linear path.
++ * The mode therefore travels per stream, as the "afbc_mode" option of the DRM
++ * hwdevice the player creates for this decoder (av_hwdevice_ctx_create), and
++ * the capture format is switched only when the coded size equals it. A missing,
++ * invalid or non-matching mode keeps the linear path, which is correct
++ * everywhere else. The old process-global env vars are still honoured for
++ * command-line benches that create the hwdevice implicitly:
++ *   V4L2_REQUEST_AFBC_MODE="WxH"  same hint as the hwdevice property;
++ *   V4L2_REQUEST_AFBC=0           hard veto, for a deployment without AFBC.
++ * 8-bit AFBC stays out of the table: it brings nothing over linear 8-bit and
++ * shows artefacts over moving flat areas.
+  */
+-#define V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH 2560
++static int v4l2_request_afbc_vetoed(void)
++{
++    const char *env = getenv("V4L2_REQUEST_AFBC");
++
++    return env && !strcmp(env, "0");
++}
++
++static const char *v4l2_request_afbc_mode(AVCodecContext *avctx)
++{
++    if (avctx->hw_device_ctx) {
++        AVHWDeviceContext *device = (AVHWDeviceContext *)avctx->hw_device_ctx->data;
++
++        if (device->type == AV_HWDEVICE_TYPE_DRM && device->hwctx) {
++            AVDRMDeviceContext *drm = device->hwctx;
++
++            if (drm->afbc_mode && drm->afbc_mode[0])
++                return drm->afbc_mode;
++        }
++    }
++
++    return getenv("V4L2_REQUEST_AFBC_MODE");
++}
+ 
+ static int v4l2_request_afbc_needed(AVCodecContext *avctx)
+ {
+-    if (!v4l2_request_afbc_enabled())
++    const char *mode;
++    unsigned int width = 0;
++    unsigned int height = 0;
++
++    if (v4l2_request_afbc_vetoed())
+         return 0;
+     if (!avctx->coded_width || !avctx->coded_height)
+         return 0;
+ 
+-    return avctx->coded_width > V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH;
++    mode = v4l2_request_afbc_mode(avctx);
++    if (!mode || !mode[0])
++        return 0;
++    if (sscanf(mode, "%ux%u", &width, &height) != 2 || !width || !height)
++        return 0;
++
++    return avctx->coded_width == width && avctx->coded_height == height;
+ }
+ 
+ static int v4l2_request_format_allowed(AVCodecContext *avctx, int index)
+diff --git a/libavutil/hwcontext_drm.c b/libavutil/hwcontext_drm.c
+index 6297d1f..e946b27 100644
+--- a/libavutil/hwcontext_drm.c
++++ b/libavutil/hwcontext_drm.c
+@@ -19,6 +19,7 @@
+ #include "config.h"
+ 
+ #include <fcntl.h>
++#include <stdio.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
+@@ -38,21 +39,52 @@
+ #include "hwcontext_drm.h"
+ #include "hwcontext_internal.h"
+ #include "imgutils.h"
++#include "mem.h"
+ 
+ 
+ static void drm_device_free(AVHWDeviceContext *hwdev)
+ {
+     AVDRMDeviceContext *hwctx = hwdev->hwctx;
+ 
+-    close(hwctx->fd);
++    av_freep(&hwctx->afbc_mode);
++    if (hwctx->fd >= 0)
++        close(hwctx->fd);
+ }
+ 
+ static int drm_device_create(AVHWDeviceContext *hwdev, const char *device,
+                              AVDictionary *opts, int flags)
+ {
+     AVDRMDeviceContext *hwctx = hwdev->hwctx;
++    const AVDictionaryEntry *afbc_mode;
+     drmVersionPtr version;
+ 
++    hwdev->free = &drm_device_free;
++
++    /*
++     * Per-stream scanout hint, "WxH". The player sets it when the decoder
++     * output will be displayed 1:1; the V4L2 Request hwaccel then selects an
++     * AFBC capture format only if the coded size matches. Parsed here rather
++     * than through AVOptions because AVDRMDeviceContext has no AVClass of its
++     * own; the key is consumed by av_hwdevice_ctx_create(), no other
++     * hwdevice uses it.
++     */
++    afbc_mode = opts ? av_dict_get(opts, "afbc_mode", NULL, 0) : NULL;
++    if (afbc_mode && afbc_mode->value) {
++        unsigned int width = 0;
++        unsigned int height = 0;
++
++        if (sscanf(afbc_mode->value, "%ux%u", &width, &height) == 2 &&
++            width > 0 && height > 0) {
++            hwctx->afbc_mode = av_strdup(afbc_mode->value);
++            if (!hwctx->afbc_mode)
++                return AVERROR(ENOMEM);
++        } else {
++            av_log(hwdev, AV_LOG_WARNING,
++                   "Invalid afbc_mode '%s', expected WxH; AFBC stays disabled.\n",
++                   afbc_mode->value);
++        }
++    }
++
+     if (device == NULL) {
+       hwctx->fd = -1;
+       return 0;
+diff --git a/libavutil/hwcontext_drm.h b/libavutil/hwcontext_drm.h
+index 42709f2..b690c91 100644
+--- a/libavutil/hwcontext_drm.h
++++ b/libavutil/hwcontext_drm.h
+@@ -164,6 +164,20 @@ typedef struct AVDRMDeviceContext {
+      * If no device is required, set to -1.
+      */
+     int fd;
++
++    /**
++     * AFBC scanout mode hint ("WxH"), or NULL.
++     *
++     * Set per device from the av_hwdevice_ctx_create() options
++     * ("afbc_mode=WxH"). The V4L2 Request hwaccel selects an AFBC capture
++     * format only when the coded size equals this mode: the DE33 AFBC
++     * decompressor is correct only at 1:1 with the display, once the VI
++     * scaler is engaged the chroma arrives as zero (green picture). A NULL
++     * value therefore keeps the linear P010/NV12 path.
++     *
++     * Owned by the device context, freed by the DRM hwdevice free callback.
++     */
++    char *afbc_mode;
+ } AVDRMDeviceContext;
+ 
+ #endif /* AVUTIL_HWCONTEXT_DRM_H */

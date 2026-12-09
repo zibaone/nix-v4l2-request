@@ -33,6 +33,13 @@
 #    vidéo est figé sur NV12 linéaire à l'initialisation et un buffer AFBC
 #    (`AS01` + DRM_FORMAT_MOD_ARM_AFBC) est refusé par le rendu direct —
 #    voir docs/afbc-h618.md.
+#  - choix AFBC par flux (0013) : `Open()` publie le mode du CRTC sur le
+#    hwdevice DRM (`afbc_mode=WxH`) quand le flux fait exactement cette
+#    taille ; FFmpeg ne prend l'AFBC que dans ce cas 1:1 et garde le P010
+#    linéaire sinon (10 bits seulement, fourcc DRM YU10). La garde 0010
+#    reste le filet pour le 10 bits linéaire large. Le choix n'est plus une
+#    variable d'environnement globale, donc deux flux ne se marchent plus
+#    dessus.
 #
 # Sur 21.3 + la série ffmpeg 6.0/6.1 (device_type = DRM) le comportement est
 # identique SANS le patch 0001 ; il est là pour la variante ffmpeg 7+, où le
@@ -69,6 +76,7 @@ in
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
+      ./patches/0013-drmprime-afbc-mode-par-flux.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -165,6 +173,22 @@ in
       awk '/if \(videoLayer\)/{v=1} v&&/OUT_FENCE_PTR/{found=1} END{exit !found}' \
         xbmc/windowing/gbm/drm/DRMAtomic.cpp \
         || { echo "0011 : la fence de sortie n'est pas reservee au plan video" >&2; exit 1; }
+
+      # 0013 : le choix AFBC est par flux. Il doit publier le mode du CRTC sur
+      # le hwdevice (afbc_mode), et seulement quand le flux fait exactement
+      # cette taille ; sinon FFmpeg garde le P010 lineaire. Un patch applique a
+      # moitie compilerait sans bruit (pas d'option posee, AFBC jamais choisi).
+      grep -q 'av_dict_set(&deviceOpts, "afbc_mode"' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0013 : le mode AFBC n'est pas publie sur le hwdevice" >&2; exit 1; }
+      grep -q 'static_cast<unsigned int>(hints.width) == modeWidth' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0013 : le mode n'est pas compare a la taille du flux" >&2; exit 1; }
+      grep -q 'bool GetVideoMode(unsigned int& width, unsigned int& height) const' \
+        xbmc/windowing/gbm/drm/DRMUtils.h \
+        || { echo "0013 : GetVideoMode est absent de DRMUtils.h" >&2; exit 1; }
+      grep -q 'm_mode->hdisplay' xbmc/windowing/gbm/drm/DRMUtils.cpp \
+        || { echo "0013 : GetVideoMode ne lit pas le mode du CRTC" >&2; exit 1; }
 
       # 0014 : journaliser fourcc, taille, plans, modificateur et flags juste
       # avant drmModeAddFB2WithModifiers, point de bascule du tampon decode vers

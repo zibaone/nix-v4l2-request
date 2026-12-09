@@ -13,6 +13,19 @@ toujours pas mesuré (voir le README, § État vérifié).
 
 ### Added
 
+- **Kodi + FFmpeg : choix AFBC par flux, règle 1:1 (0013 / 0005).** Le choix
+  ne repose plus sur des variables d'environnement globales ni sur un seuil de
+  largeur. `CDVDVideoCodecDRMPRIME::Open()` publie le mode du CRTC sur le
+  hwdevice DRM du flux (`afbc_mode=WxH`, lu par `av_hwdevice_ctx_create()`)
+  uniquement quand les dimensions du flux égalent ce mode ; FFmpeg recompare la
+  taille codée et ne prend l'AFBC 10 bits (`AS01`, fourcc DRM `YU10`) que dans
+  ce cas, P010 linéaire sinon. La garde 0010 reste le filet pour le 10 bits
+  linéaire large. Le mode vient du CRTC (`GetVideoMode()`), pas de la taille de
+  rendu de la GUI : mesuré le 2026-12-06, `GetWidth()` envoyait le 4K 10 bits en
+  P010 linéaire sans framebuffer, chaque commit échouait en `EBUSY` et la
+  lecture s'arrêtait. Variables conservées pour les bancs CLI
+  (`V4L2_REQUEST_AFBC_MODE`) et comme veto (`V4L2_REQUEST_AFBC=0`). Voir
+  `docs/afbc-h618.md` §7.
 - **Kodi 21.3 : sélection de plan DRM sur (format, modificateur)** — backport
   de xbmc/xbmc#24431 « Dynamic Selection of DRM planes with GBM » (fusion
   `bf45dda5`, 2024-10-09), absent de tous les tags 21.x. `CDRMUtils` figeait
@@ -39,9 +52,10 @@ toujours pas mesuré (voir le README, § État vérifié).
   inchangés (`NV12`, 99,7 / 31,6 img/s). Sélection **opt-in**
   (`V4L2_REQUEST_AFBC=1`) : Kodi 21.3 n'a pas d'import AFBC, donc le défaut ne
   change aucun chemin existant.
-- `checks.<system>.afbc-fourcc` : relit `libavcodec.so` et exige `AS01`/`AS12`.
-  Un build vert ne prouvait rien — c'est précisément ainsi que le chemin AFBC
-  avait disparu sans bruit.
+- `checks.<system>.afbc-fourcc` : relit `libavcodec.so` et exige `AS01`/`AS12`,
+  et `afbc_mode` dans `libavcodec.so` et `libavutil.so`. Un build vert ne
+  prouvait rien — c'est précisément ainsi que le chemin AFBC avait disparu sans
+  bruit, et une option publiée mais non lue serait aussi silencieuse.
 - `docs/afbc-h618.md` : verrou, correctif, preuve du format négocié
   (`pixelformat=` en log debug) et protocole de mesure IRQ. État : compilation
   vérifiée, **mesure carte non faite** (banc injoignable).
