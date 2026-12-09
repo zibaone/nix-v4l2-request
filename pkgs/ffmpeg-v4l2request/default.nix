@@ -61,13 +61,17 @@ let
       ./patches/0004-v4l2-request-hevc-max-slices.patch
       # 0005 : le choix AFBC devient une propriété du hwdevice DRM
       # (`afbc_mode=WxH`, lue dans av_hwdevice_ctx_create), donc par flux, et
-      # la sélection exige la taille codée == ce mode au lieu du seuil
-      # « largeur > 2560 ». Le seuil choisissait l'AFBC pour du 4K 10 bits mis
-      # à l'échelle, où le scaler VI ramène la chroma à zéro (image verte).
-      # Sans mode, l'AFBC n'est plus demandé : P010 linéaire, et la garde 0010
-      # de Kodi renvoie le 10 bits linéaire large au GLES. V4L2_REQUEST_AFBC=0
-      # reste un veto, V4L2_REQUEST_AFBC_MODE reste lu pour les bancs en ligne
-      # de commande.
+      # la sélection exige la taille *affichée* == ce mode au lieu du seuil
+      # « largeur > 2560 ». La taille codée ne peut pas servir : HEVC la padde
+      # au multiple de CTU (4K = 3840x2176 codé pour 3840x2160 affiché), et le
+      # mode du CRTC décrit l'affichage. Le seuil, lui, choisissait l'AFBC pour
+      # du 4K 10 bits mis à l'échelle, où le scaler VI ramène la chroma à zéro
+      # (image verte). Sans mode, l'AFBC n'est plus demandé : P010 linéaire, et
+      # la garde 0010 de Kodi renvoie le 10 bits linéaire large au GLES.
+      # V4L2_REQUEST_AFBC=0 ne veto plus que le repli par variable
+      # d'environnement (V4L2_REQUEST_AFBC_MODE, bancs en ligne de commande) :
+      # un mode publié sur le hwdevice est autoritaire, sinon l'unité kiosque
+      # du banc qui exporte =0 neutraliserait silencieusement Kodi 0013.
       ./patches/0005-v4l2-request-afbc-mode-par-flux.patch
     ];
 

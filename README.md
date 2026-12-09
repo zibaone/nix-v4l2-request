@@ -164,7 +164,7 @@ plus qu'un cache pour une architecture abandonnée.
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
 | `nix flake check` (formatage inclus) | bloque la CI et protège `master` |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
-| **AFBC `AS01` 4K50 HEVC Main10** (Zero 3) | **mesuré** : `AS01` négocié, 62,2 img/s contre 20,5 en P010 (3 passes, IRQ +1200) ; sélection par flux depuis 0013 (10 bits, taille codée == mode du CRTC) ; voir `docs/afbc-h618.md` |
+| **AFBC `AS01` 4K50 HEVC Main10** (Zero 3) | **mesuré** : `AS01` négocié, 62,2 img/s contre 20,5 en P010 (3 passes, IRQ +1200) ; sélection par flux depuis 0013 (10 bits, taille affichée == mode du CRTC) ; voir `docs/afbc-h618.md` |
 | **affichage Kodi VP9** | image avec le patch 0006 ; `wa` 30-44 % → patch retiré ; fencing noyau spécifié |
 
 Ce qui est mesuré (Zero 3, noyau 7.0.14 + patch cedrus VP9) :

@@ -327,12 +327,16 @@ Deux autres constats de la même campagne :
   bruit rare et localisé sur la chroma.
 
 Règle retenue : l'AFBC n'est demandé que si **la profondeur est 10 bits** et
-**la taille codée égale le mode d'affichage**. Le choix est **par flux** :
+**la taille affichée égale le mode du CRTC**. Le choix est **par flux** :
 `CDVDVideoCodecDRMPRIME::Open()` publie le mode du CRTC sur le hwdevice DRM
 qu'il crée pour ce décodeur (`afbc_mode=WxH`, lu par FFmpeg dans
 `av_hwdevice_ctx_create()`), et seulement si les dimensions du flux égales
-celles du mode. FFmpeg recompare ensuite la taille codée à cette valeur ; sans
-option — ou si elle ne correspond pas — il garde le P010 linéaire. C'est le
+celles du mode. FFmpeg recompare ensuite la taille **affichée**
+(`avctx->width/height`, taille SPS moins la conformance window) à cette valeur,
+pas la taille codée : HEVC padde la picture au multiple de CTU (4K = 3840x2176
+codé pour 3840x2160 affiché, 1080p = 1920x1088 pour 1920x1080), et comparer le
+codé refusait l'AFBC sur tout flux HEVC — c'était le P010 du banc malgré 0013.
+Sans option — ou si elle ne correspond pas — il garde le P010 linéaire. C'est le
 patch Kodi 0013 et le patch FFmpeg 0005.
 
 Le mode doit venir du **CRTC**, pas de la taille de l'interface :
@@ -349,15 +353,25 @@ par le hwdevice de Kodi : la variable d'environnement porte le même
 renseignement) :
 
 ```
-$ V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
+$ env -u V4L2_REQUEST_AFBC V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
     -hwaccel_output_format drm_prime -i clip_4k10.mp4 -f null -
   v4l2_request_select_capture_format: selecting AFBC capture format AS01
 $ V4L2_REQUEST_AFBC_MODE=1920x1080 …   →  pixelformat=P010
 ```
 
-`V4L2_REQUEST_AFBC=0` reste un veto absolu (déploiement sans AFBC). Sans aucun
-mode, l'AFBC n'est jamais demandé — avant 0005, la profondeur seule suffisait
-dès que `V4L2_REQUEST_AFBC=1` était posé.
+`V4L2_REQUEST_AFBC=0` ne veto plus que ce repli par variable d'environnement :
+un mode publié sur le hwdevice DRM est autoritaire. L'unité kiosque du banc
+exporte `=0` ; laisser ce veto gagner neutralisait 0013 sans un seul log. Un
+banc CLI dont l'environnement porte déjà `=0` lance donc la commande avec
+`env -u V4L2_REQUEST_AFBC`. Sans aucun mode, l'AFBC n'est jamais demandé —
+avant 0005, la profondeur seule suffisait dès que `V4L2_REQUEST_AFBC=1` était
+posé.
+
+La sélection est tracée en debug (`capture <fourcc>, AFBC mode '<WxH>'
+(<hwdevice|environment>), display WxH, coded WxH, AFBC requested|off`) et
+avertit si l'AFBC est demandé mais qu'aucun format AFBC n'est énuméré, ou si
+le driver ajuste `AS01` en `P010` au `VIDIOC_S_FMT` : le premier cas est un
+noyau sans H.265 AFBC, le second un driver qui refuse le format sans échouer.
 
 `AS01` est l'AFBC 10 bits, `AS12` l'AFBC 8 bits dans cette série de patches.
 

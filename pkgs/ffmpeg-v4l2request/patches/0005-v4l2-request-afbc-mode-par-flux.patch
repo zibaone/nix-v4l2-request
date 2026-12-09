@@ -1,37 +1,43 @@
-Choix AFBC par flux : option « afbc_mode » du hwdevice DRM (règle 0013).
+Sélection AFBC : comparer la taille affichée, pas la taille codée.
 
-La sélection AFBC de la série 0001 se décidait sur la seule largeur codée
-(coded_width > 2560) et sur des variables d'environnement globales. Le seuil ne
-teste pas le 1:1 : un flux 4K 10 bits affiché sur un écran 1080p est mis à
-l'échelle, et l'AFBC y est faux — le scaler du canal VI ramène la chroma à zéro
-(image verte). La variable d'environnement, elle, ne peut pas décrire deux flux
-simultanés.
+Le 0005 exigeait avctx->coded_width/coded_height == mode. Or HEVC code la
+picture au multiple de CTU : un flux 3840x2160 est codé 3840x2176, un 1920x1080
+est codé 1920x1088, et la conformance window recadre les lignes en trop. Le mode
+du CRTC, lui, vaut 3840x2160. La comparaison ne pouvait donc jamais réussir sur
+un flux HEVC 4K : même quand Kodi publiait afbc_mode=3840x2160, FFmpeg gardait
+le P010 linéaire. Mesuré sur le banc x86 avec un HEVC 1080p réel : 1920x1088
+codé contre 1920x1080 affiché, et v4l2_request_afbc_needed() rendait 0.
 
-Ce patch remplace les deux par une propriété du hwdevice DRM, donc par flux :
+Le test porte désormais sur avctx->width/height (taille SPS moins la conformance
+window), c'est-à-dire la taille que le lecteur connaît et scanne ; les lignes de
+padding sont recadrées par le plan DRM (Kodi 0007 publie crop_top/crop_bottom
+depuis AVFrame). Le S_FMT de capture continue d'utiliser la taille codée : le
+tampon AFBC du driver fait bien 2176 lignes.
 
-  - `AVDRMDeviceContext` gagne `afbc_mode` (« WxH » ou NULL) ;
-  - `drm_device_create()` lit la clé `afbc_mode` du dictionnaire passé à
-    `av_hwdevice_ctx_create()` ; le mode est recopié dans le contexte et libéré
-    avec lui. La clé est propre à ce hwdevice, aucun autre consommateur ne la
-    lit ;
-  - `v4l2_request_afbc_needed()` compare la taille codée au mode : AFBC
-    seulement si les deux dimensions sont égales. Mode absent, illisible ou
-    différent → P010 linéaire, et la garde 0010 de Kodi renvoie le 10 bits
-    linéaire large au GLES.
+Deuxième défaut : V4L2_REQUEST_AFBC=0 était un veto absolu, y compris sur le
+mode publié par le hwdevice. L'unité kiosque du banc l'exporte (=0) et
+neutralisait donc silencieusement la décision par flux de Kodi 0013. Le veto
+n'est plus consulté que pour le repli par variable d'environnement
+(V4L2_REQUEST_AFBC_MODE), où aucune information par flux n'existe ; un mode
+publié sur le hwdevice est autoritaire.
 
-Les variables d'environnement restent honorées pour les bancs en ligne de
-commande, qui créent le hwdevice implicitement :
-`V4L2_REQUEST_AFBC_MODE="WxH"` porte le même renseignement, et
-`V4L2_REQUEST_AFBC=0` reste un veto absolu pour un déploiement sans AFBC.
-Sans mode, l'AFBC n'est plus demandé du tout : c'est le changement de
-comportement, et il est voulu — le mode est la seule preuve du 1:1.
+Enfin, la sélection devient observable et ne fait plus confiance au S_FMT :
+  - journal debug du mode, de sa source (hwdevice ou environnement), des tailles
+    affichée et codée, et de la décision ;
+  - avertissement si l'AFBC est demandé mais qu'aucun format AFBC n'est énuméré
+    (noyau sans H.265 AFBC) ;
+  - relecture du format après VIDIOC_S_FMT : un driver qui ajuste AS01 en P010
+    est signalé et on garde le linéaire, au lieu de construire un descripteur
+    AFBC sur un tampon linéaire.
 
-Le test de profondeur reste celui de 0001 : `v4l2_request_format_allowed()`
-n'autorise une entrée AFBC que si `drm_format == DRM_FORMAT_YUV420_10BIT`
-(YU10, 0x30315559). L'AFBC 10 bits ne porte pas le fourcc P010.
+Le transport du mode reste celui du 0005 : `AVDRMDeviceContext` gagne
+`afbc_mode` (« WxH » ou NULL), `drm_device_create()` lit la clé `afbc_mode` du
+dictionnaire passé à `av_hwdevice_ctx_create()`, et la clé est propre à ce
+hwdevice. `v4l2_request_format_allowed()` n'autorise une entrée AFBC que si
+`drm_format == DRM_FORMAT_YUV420_10BIT` (YU10, 0x30315559) : l'AFBC 10 bits ne
+porte pas le fourcc P010.
 
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
-index 2b2bf75..2bac33e 100644
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
 @@ -20,6 +20,7 @@
@@ -42,23 +48,34 @@ index 2b2bf75..2bac33e 100644
  #include <sys/ioctl.h>
  #include <sys/mman.h>
  #include <sys/stat.h>
-@@ -488,47 +489,66 @@ static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type typ
+@@ -536,48 +537,117 @@
+     return ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
  }
  
- /*
+-/*
 - * AFBC capture is opt-in. The decoder can write AS01/AS12, but a consumer that
 - * is not AFBC-aware -- Kodi 21.3 without the DRM PRIME scanout patch -- shows
 - * garbage for those buffers. Default off keeps every existing path identical;
 - * set V4L2_REQUEST_AFBC=1 to let the capture format selection prefer AFBC.
 - */
 -static int v4l2_request_afbc_enabled(void)
--{
++static int v4l2_request_get_capture_format(V4L2RequestContext *ctx, uint32_t *pixelformat)
+ {
 -    const char *env = getenv("V4L2_REQUEST_AFBC");
--
++    struct v4l2_format format = {
++        .type = ctx->format.type,
++    };
+ 
 -    return env && env[0] && strcmp(env, "0");
--}
--
--/*
++    if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0)
++        return -1;
++
++    *pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format.type) ?
++                   format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
++    return 0;
+ }
+ 
+ /*
 - * AFBC is only needed, and only safe, above 2560 pixels wide.
 + * AFBC capture is only used when the player states that the decoder output will
 + * be scanned out 1:1.
@@ -74,18 +91,35 @@ index 2b2bf75..2bac33e 100644
 - *   - everything else        -> linear, which is correct and cheaper
 - * 8-bit AFBC is never used: it brings nothing over linear 8-bit and shows its
 - * own artefacts over moving flat areas.
-- *
++ * The mode therefore travels per stream, as the "afbc_mode" option of the DRM
++ * hwdevice the player creates for this decoder (av_hwdevice_ctx_create), and
++ * the capture format is switched only when the *displayed* size equals it:
++ *
++ *   - HEVC pads the coded picture to the CTU size. A 3840x2160 stream is
++ *     3840x2176 coded and a 1920x1080 one is 1920x1088; the conformance window
++ *     crops the extra lines. Comparing the coded height to a 2160-line mode
++ *     rejects every HEVC stream -- that is how the first version of this patch
++ *     left 4K10 in P010. avctx->width/height are the SPS size minus the
++ *     conformance window, i.e. the size the player knows and scans out; the
++ *     coded lines beyond it are cropped by the DRM plane (Kodi publishes
++ *     crop_top/crop_bottom from AVFrame).
++ *   - The player sets the option only when the stream is 1:1 with the CRTC,
++ *     so the VI scaler stays out of the path. A missing, invalid or
++ *     non-matching mode keeps the linear path, which is correct everywhere
++ *     else.
++ *
++ * A mode published on the hwdevice is authoritative. V4L2_REQUEST_AFBC=0 is
++ * kept as a veto for the environment fallback only: a deployment that still
++ * exports it (the bench kiosk unit does) predates the per-stream option and
++ * would otherwise silently defeat the player's decision.
++ *
++ *   V4L2_REQUEST_AFBC_MODE="WxH"  legacy hint for command-line benches that
++ *                                 create the hwdevice implicitly;
++ *   V4L2_REQUEST_AFBC=0           veto for that environment hint.
+  *
 - * The rule is deliberately based on the coded size alone. Reading the display
 - * mode was tried and abandoned: Kodi answers with the size of its GUI render
 - * (1080p on a 4K screen), which sent 4K 10-bit down the broken linear path.
-+ * The mode therefore travels per stream, as the "afbc_mode" option of the DRM
-+ * hwdevice the player creates for this decoder (av_hwdevice_ctx_create), and
-+ * the capture format is switched only when the coded size equals it. A missing,
-+ * invalid or non-matching mode keeps the linear path, which is correct
-+ * everywhere else. The old process-global env vars are still honoured for
-+ * command-line benches that create the hwdevice implicitly:
-+ *   V4L2_REQUEST_AFBC_MODE="WxH"  same hint as the hwdevice property;
-+ *   V4L2_REQUEST_AFBC=0           hard veto, for a deployment without AFBC.
 + * 8-bit AFBC stays out of the table: it brings nothing over linear 8-bit and
 + * shows artefacts over moving flat areas.
   */
@@ -97,16 +131,20 @@ index 2b2bf75..2bac33e 100644
 +    return env && !strcmp(env, "0");
 +}
 +
-+static const char *v4l2_request_afbc_mode(AVCodecContext *avctx)
++static const char *v4l2_request_afbc_mode(AVCodecContext *avctx, int *per_stream)
 +{
++    *per_stream = 0;
++
 +    if (avctx->hw_device_ctx) {
 +        AVHWDeviceContext *device = (AVHWDeviceContext *)avctx->hw_device_ctx->data;
 +
 +        if (device->type == AV_HWDEVICE_TYPE_DRM && device->hwctx) {
 +            AVDRMDeviceContext *drm = device->hwctx;
 +
-+            if (drm->afbc_mode && drm->afbc_mode[0])
++            if (drm->afbc_mode && drm->afbc_mode[0]) {
++                *per_stream = 1;
 +                return drm->afbc_mode;
++            }
 +        }
 +    }
 +
@@ -116,28 +154,128 @@ index 2b2bf75..2bac33e 100644
  static int v4l2_request_afbc_needed(AVCodecContext *avctx)
  {
 -    if (!v4l2_request_afbc_enabled())
+-        return 0;
 +    const char *mode;
 +    unsigned int width = 0;
 +    unsigned int height = 0;
++    unsigned int display_width;
++    unsigned int display_height;
++    int per_stream = 0;
 +
-+    if (v4l2_request_afbc_vetoed())
-         return 0;
      if (!avctx->coded_width || !avctx->coded_height)
          return 0;
  
 -    return avctx->coded_width > V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH;
-+    mode = v4l2_request_afbc_mode(avctx);
++    display_width  = avctx->width  > 0 ? avctx->width  : avctx->coded_width;
++    display_height = avctx->height > 0 ? avctx->height : avctx->coded_height;
++
++    mode = v4l2_request_afbc_mode(avctx, &per_stream);
 +    if (!mode || !mode[0])
++        return 0;
++    if (!per_stream && v4l2_request_afbc_vetoed())
 +        return 0;
 +    if (sscanf(mode, "%ux%u", &width, &height) != 2 || !width || !height)
 +        return 0;
 +
-+    return avctx->coded_width == width && avctx->coded_height == height;
++    if (display_width != width || display_height != height) {
++        av_log(avctx, AV_LOG_DEBUG,
++               "AFBC mode %s (%s) does not match display size %ux%u (coded %ux%u)\n",
++               mode, per_stream ? "per stream" : "environment",
++               display_width, display_height, avctx->coded_width, avctx->coded_height);
++        return 0;
++    }
++
++    return 1;
  }
  
  static int v4l2_request_format_allowed(AVCodecContext *avctx, int index)
+@@ -596,6 +666,9 @@
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+     enum v4l2_buf_type type = ctx->format.type;
++    const char *afbc_mode;
++    int afbc_per_stream = 0;
++    int afbc;
+ 
+ #if 1
+     struct v4l2_format format = {
+@@ -622,7 +695,17 @@
+      * enumeration first; the driver only lists an AFBC fourcc for a matching
+      * depth and codec, so no other stream changes path.
+      */
+-    if (v4l2_request_afbc_needed(avctx)) {
++    afbc = v4l2_request_afbc_needed(avctx);
++    afbc_mode = v4l2_request_afbc_mode(avctx, &afbc_per_stream);
++    av_log(avctx, AV_LOG_DEBUG,
++           "%s: capture %s, AFBC mode '%s' (%s), display %dx%d, coded %dx%d, AFBC %s\n",
++           __func__, av_fourcc2str(pixelformat),
++           afbc_mode ? afbc_mode : "", afbc_per_stream ? "per stream" : "environment",
++           avctx->width, avctx->height, avctx->coded_width, avctx->coded_height,
++           afbc ? "requested" : "off");
++
++    if (afbc) {
++        int afbc_refused = 0;
+         struct v4l2_fmtdesc afbc_fmtdesc = {
+             .index = 0,
+             .type = type,
+@@ -630,20 +713,54 @@
+ 
+         while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
+             for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++                uint32_t negotiated = 0;
++
+                 /* Une seule decision, partagee avec les boucles de repli : la
+-                 * profondeur (10 bits seulement) et la largeur. */
++                 * profondeur (10 bits seulement) et le mode affiche. */
+                 if (!v4l2_request_format_allowed(avctx, i))
+                     continue;
+                 if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
+                     continue;
+ 
++                if (v4l2_request_set_format(avctx, type, afbc_fmtdesc.pixelformat, 0) < 0) {
++                    av_log(avctx, AV_LOG_WARNING,
++                           "%s: AFBC capture format %s refused, %s (%d); keeping linear\n",
++                           __func__, av_fourcc2str(afbc_fmtdesc.pixelformat), strerror(errno), errno);
++                    afbc_refused = 1;
++                    break;
++                }
++
++                /*
++                 * VIDIOC_S_FMT may adjust the format instead of failing. A
++                 * driver without the HEVC AFBC path then keeps P010; reporting
++                 * AFBC here would build the DRM descriptor from a linear buffer
++                 * with the AFBC modifier. Trust the format the driver returned,
++                 * never the one we asked for.
++                 */
++                if (v4l2_request_get_capture_format(ctx, &negotiated) == 0 &&
++                    negotiated != afbc_fmtdesc.pixelformat) {
++                    av_log(avctx, AV_LOG_WARNING,
++                           "%s: driver kept %s instead of AFBC %s; keeping linear\n",
++                           __func__, av_fourcc2str(negotiated), av_fourcc2str(afbc_fmtdesc.pixelformat));
++                    afbc_refused = 1;
++                    break;
++                }
++
+                 av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
+                        av_fourcc2str(afbc_fmtdesc.pixelformat));
+-                return v4l2_request_set_format(avctx, type, afbc_fmtdesc.pixelformat, 0);
++                return 0;
+             }
+ 
++            if (afbc_refused)
++                break;
++
+             afbc_fmtdesc.index++;
+         }
++
++        if (!afbc_refused)
++            av_log(avctx, AV_LOG_WARNING,
++                   "%s: AFBC requested for display %dx%d but the driver enumerates no AFBC capture format; keeping linear\n",
++                   __func__, avctx->width, avctx->height);
+     }
+ 
+     for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
 diff --git a/libavutil/hwcontext_drm.c b/libavutil/hwcontext_drm.c
-index 6297d1f..e946b27 100644
 --- a/libavutil/hwcontext_drm.c
 +++ b/libavutil/hwcontext_drm.c
 @@ -19,6 +19,7 @@
@@ -148,7 +286,7 @@ index 6297d1f..e946b27 100644
  #include <sys/mman.h>
  #include <unistd.h>
  
-@@ -38,21 +39,52 @@
+@@ -38,21 +39,55 @@
  #include "hwcontext_drm.h"
  #include "hwcontext_internal.h"
  #include "imgutils.h"
@@ -192,6 +330,9 @@ index 6297d1f..e946b27 100644
 +            hwctx->afbc_mode = av_strdup(afbc_mode->value);
 +            if (!hwctx->afbc_mode)
 +                return AVERROR(ENOMEM);
++            av_log(hwdev, AV_LOG_DEBUG,
++                   "AFBC scanout mode %s published on this DRM device\n",
++                   afbc_mode->value);
 +        } else {
 +            av_log(hwdev, AV_LOG_WARNING,
 +                   "Invalid afbc_mode '%s', expected WxH; AFBC stays disabled.\n",
@@ -203,10 +344,9 @@ index 6297d1f..e946b27 100644
        hwctx->fd = -1;
        return 0;
 diff --git a/libavutil/hwcontext_drm.h b/libavutil/hwcontext_drm.h
-index 42709f2..b690c91 100644
 --- a/libavutil/hwcontext_drm.h
 +++ b/libavutil/hwcontext_drm.h
-@@ -164,6 +164,20 @@ typedef struct AVDRMDeviceContext {
+@@ -164,6 +164,20 @@
       * If no device is required, set to -1.
       */
      int fd;

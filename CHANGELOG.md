@@ -18,14 +18,15 @@ toujours pas mesuré (voir le README, § État vérifié).
   largeur. `CDVDVideoCodecDRMPRIME::Open()` publie le mode du CRTC sur le
   hwdevice DRM du flux (`afbc_mode=WxH`, lu par `av_hwdevice_ctx_create()`)
   uniquement quand les dimensions du flux égalent ce mode ; FFmpeg recompare la
-  taille codée et ne prend l'AFBC 10 bits (`AS01`, fourcc DRM `YU10`) que dans
-  ce cas, P010 linéaire sinon. La garde 0010 reste le filet pour le 10 bits
-  linéaire large. Le mode vient du CRTC (`GetVideoMode()`), pas de la taille de
-  rendu de la GUI : mesuré le 2026-12-06, `GetWidth()` envoyait le 4K 10 bits en
-  P010 linéaire sans framebuffer, chaque commit échouait en `EBUSY` et la
-  lecture s'arrêtait. Variables conservées pour les bancs CLI
-  (`V4L2_REQUEST_AFBC_MODE`) et comme veto (`V4L2_REQUEST_AFBC=0`). Voir
-  `docs/afbc-h618.md` §7.
+  taille **affichée** (`avctx->width/height`, SPS moins la conformance window)
+  et ne prend l'AFBC 10 bits (`AS01`, fourcc DRM `YU10`) que dans ce cas, P010
+  linéaire sinon. La garde 0010 reste le filet pour le 10 bits linéaire large.
+  Le mode vient du CRTC (`GetVideoMode()`), pas de la taille de rendu de la
+  GUI : mesuré le 2026-12-06, `GetWidth()` envoyait le 4K 10 bits en P010
+  linéaire sans framebuffer, chaque commit échouait en `EBUSY` et la lecture
+  s'arrêtait. Variables conservées pour les bancs CLI
+  (`V4L2_REQUEST_AFBC_MODE`) et comme veto du seul repli par environnement
+  (`V4L2_REQUEST_AFBC=0`). Voir `docs/afbc-h618.md` §7.
 - **Kodi 21.3 : sélection de plan DRM sur (format, modificateur)** — backport
   de xbmc/xbmc#24431 « Dynamic Selection of DRM planes with GBM » (fusion
   `bf45dda5`, 2024-10-09), absent de tous les tags 21.x. `CDRMUtils` figeait
@@ -66,6 +67,37 @@ toujours pas mesuré (voir le README, § État vérifié).
   `renderD128`, donc ni EGL pour Kodi ni hwaccel v4l2-request. Contournement
   par chargement depuis l'initrd, procédure de migration vers
   `CONFIG_SUN50I_H6_PRCM_PPU=y` et pièges à éviter.
+
+### Fixed
+
+- **AFBC jamais sélectionné sur un flux HEVC : comparaison sur la taille codée
+  (0005).** HEVC padde la picture au multiple de CTU — un 3840x2160 est codé
+  3840x2176, un 1920x1080 est codé 1920x1088 — alors que le mode du CRTC et le
+  `hints` de Kodi valent la taille affichée. `v4l2_request_afbc_needed()`
+  exigeait `coded_* == mode`, donc la condition ne pouvait jamais être vraie :
+  le banc restait en P010 malgré le log « AFBC 1:1 » de 0013. Le test porte
+  désormais sur `avctx->width/height` (SPS moins la conformance window) ;
+  mesuré sur le banc x86 avec un HEVC 1080p réel (1920x1088 codé / 1920x1080
+  affiché) : `needed` passe de 0 à 1, et un `coded_height` forcé à 2176 sur un
+  4K reste accepté. Le `VIDIOC_S_FMT` de capture garde la taille codée, qui est
+  bien celle du tampon AFBC.
+- **`V4L2_REQUEST_AFBC=0` neutralisait silencieusement le choix par flux
+  (0005).** Le veto était testé avant le mode du hwdevice ; l'unité kiosque du
+  banc exporte `V4L2_REQUEST_AFBC=0`, donc Kodi 0013 publiait `afbc_mode` que
+  personne ne lisait. Le veto ne s'applique plus qu'au repli par
+  `V4L2_REQUEST_AFBC_MODE` ; un mode publié sur le hwdevice est autoritaire.
+  Un banc CLI dont l'environnement porte `=0` utilise `env -u
+  V4L2_REQUEST_AFBC`.
+- **Sélection AFBC observable et négociation vérifiée (0005).** Journal debug
+  du fourcc courant, du mode et de sa source, des tailles affichée/codée et de
+  la décision ; avertissement si l'AFBC est demandé sans qu'aucun format AFBC
+  soit énuméré, ou si le driver ajuste `AS01` en `P010` au `VIDIOC_S_FMT` (le
+  descripteur DRM ne peut plus être bâti sur un tampon linéaire avec le
+  modificateur AFBC).
+- `checks.<system>.afbc-hwdevice-opt` : exécute `av_hwdevice_ctx_create()` avec
+  `afbc_mode` (device=NULL, sans `/dev/dri`) et vérifie que
+  `AVDRMDeviceContext.afbc_mode` est recopié — le grep dans le `.so` ne
+  prouvait pas le transport. Tourne en x86_64 et aarch64.
 
 ## [0.2.0] - 2026-10-23
 

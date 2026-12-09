@@ -167,6 +167,28 @@
                 fi
                 touch $out
               '';
+
+          # Transport de l'option vérifié par exécution, pas par grep :
+          # av_hwdevice_ctx_create() doit recopier `afbc_mode` dans
+          # AVDRMDeviceContext, sinon Kodi 0013 publie un mode que le hwaccel
+          # ne relit jamais. device=NULL : drm_device_create() retourne avant
+          # d'ouvrir /dev/dri, donc le test tourne sans matériel, en x86_64
+          # comme en aarch64.
+          afbc-hwdevice-opt =
+            let
+              ffmpeg = self.packages.${system}.ffmpeg-v4l2request;
+            in
+            pkgs.runCommand "check-ffmpeg-afbc-hwdevice-opt"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [ (pkgs.lib.getDev ffmpeg) ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-hwdevice.c} -o check \
+                  $(pkg-config --cflags --libs libavutil)
+                LD_LIBRARY_PATH=${pkgs.lib.getLib ffmpeg}/lib ./check | tee $out
+              '';
           kiosk-closure = kiosk.buildEnv {
             name = "kiosk-closure";
             paths = with kiosk; [

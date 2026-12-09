@@ -19,7 +19,11 @@ partagé entre flux : chaque Open() a son propre hwdevice.
 
 La règle est celle mesurée le 2026-12-06 (docs/afbc-h618.md §7) : l'AFBC n'est
 demandé que si la profondeur est 10 bits (côté FFmpeg, la table de capture
-n'expose que AS01 en 10 bits) **et** si la taille codée égale le mode du CRTC.
+n'expose que AS01 en 10 bits) **et** si la taille affichée égale le mode du
+CRTC. FFmpeg recompare ensuite `avctx->width/height` (taille SPS moins la
+conformance window), pas la taille codée : HEVC padde la picture au multiple de
+CTU, donc un 4K est 3840x2176 codé pour 3840x2160 affiché et un test sur le
+codé refuserait l'AFBC sur tout flux HEVC.
 Le mode doit venir du CRTC, pas de la taille de rendu de la GUI :
 
   - `CWinSystemBase::GetWidth()` renvoie la taille du rendu GUI (1080p sur un
@@ -82,7 +86,7 @@ index 484ac01..bfb2bbe 100644
 +          av_dict_set(&deviceOpts, "afbc_mode",
 +                      StringUtils::Format("{}x{}", modeWidth, modeHeight).c_str(), 0);
 +          CLog::Log(LOGDEBUG,
-+                    "CDVDVideoCodecDRMPRIME::{} - AFBC 1:1, coded size matches mode {}x{}",
++                    "CDVDVideoCodecDRMPRIME::{} - AFBC 1:1, stream size matches mode {}x{}",
 +                    __FUNCTION__, modeWidth, modeHeight);
 +        }
        }
