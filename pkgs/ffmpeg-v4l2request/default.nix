@@ -78,6 +78,13 @@ let
       # affichee/mode sont extraits dans un header utilise aussi par le check
       # `afbc-selection`. P010 enumere avant AS01 ne peut plus etre choisi.
       ./patches/0006-v4l2-request-afbc-select-helper.patch
+      # 0007 : sonde VP9 avec un descriptif neutre 10 bits/4:2:0 au lieu du
+      # 8 bits de 0003. cedrus latche bit_depth au premier controle et refuse
+      # une frame plus profonde des que la file de capture est occupee
+      # (ctx->bit_depth < dec->bit_depth -> EINVAL). Le descriptif 10 bits
+      # laisse la place aux frames 8 et 10 bits ; les controles par frame
+      # portent toujours les vrais parametres.
+      ./patches/0007-v4l2-request-vp9-probe-10bit.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [
