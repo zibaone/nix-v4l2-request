@@ -73,6 +73,11 @@ let
       # un mode publié sur le hwdevice est autoritaire, sinon l'unité kiosque
       # du banc qui exporte =0 neutraliserait silencieusement Kodi 0013.
       ./patches/0005-v4l2-request-afbc-mode-par-flux.patch
+      # 0006 : rend la decision AFBC testable sans materiel. La boucle
+      # d'enumeration, le filtre de profondeur et la comparaison taille
+      # affichee/mode sont extraits dans un header utilise aussi par le check
+      # `afbc-selection`. P010 enumere avant AS01 ne peut plus etre choisi.
+      ./patches/0006-v4l2-request-afbc-select-helper.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [

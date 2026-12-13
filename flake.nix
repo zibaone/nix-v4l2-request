@@ -189,6 +189,29 @@
                   $(pkg-config --cflags --libs libavutil)
                 LD_LIBRARY_PATH=${pkgs.lib.getLib ffmpeg}/lib ./check | tee $out
               '';
+
+          # Selection AFBC : test PUR de la boucle d'enumeration, sans /dev/dri.
+          # P010 enumere avant AS01 ne doit jamais faire choisir P010 ; c'est
+          # le defaut K2b que le seul test de transport ne voyait pas.
+          afbc-selection =
+            let
+              ffmpeg = self.packages.${system}.ffmpeg-v4l2request;
+            in
+            pkgs.runCommand "check-ffmpeg-afbc-selection"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [
+                  (pkgs.lib.getDev ffmpeg)
+                  pkgs.libdrm
+                ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-selection.c} -o check \
+                  -I${pkgs.lib.getDev ffmpeg}/include -I${pkgs.libdrm.dev}/include \
+                  $(pkg-config --cflags --libs libavutil)
+                ./check | tee $out
+              '';
           kiosk-closure = kiosk.buildEnv {
             name = "kiosk-closure";
             paths = with kiosk; [
