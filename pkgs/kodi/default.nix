@@ -81,6 +81,10 @@ in
       # affiche. Sans 0011 le flip n'etait pas attendu ; avec 0011 la fence de
       # sortie suffit et l'epinglage ne fait que vider le pool de rendu.
       ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
+      # 0016 : pool de rendu de 12 buffers. CRenderManager dimensionne ses
+      # files depuis NUM_BUFFERS ; avec 6 slots le decodeur restait limite a
+      # ~35 img/s dans Kodi, alors que le CLI tient 77 img/s.
+      ./patches/0016-pool-rendu-12.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -200,6 +204,11 @@ in
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
         | grep -q 'return false;' \
         || { echo "0015 : le buffer affiche est encore epingle" >&2; exit 1; }
+
+      # 0016 : le define doit etre a 12, sinon CRenderManager garde 6 files.
+      grep -q '^#define NUM_BUFFERS 12' \
+        xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h \
+        || { echo "0016 : le pool de rendu n'est pas a 12" >&2; exit 1; }
 
       # 0014 : journaliser fourcc, taille, plans, modificateur et flags juste
       # avant drmModeAddFB2WithModifiers, point de bascule du tampon decode vers
