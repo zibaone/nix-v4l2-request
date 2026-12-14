@@ -383,3 +383,20 @@ Matrice mesurée sur le banc, verdict visuel à chaque fois :
 | 1080p 10 bits | P010 linéaire + scaler | propre, 29 img/s |
 | 1080p 8 bits | linéaire + scaler | propre |
 | 4K 8 bits | linéaire | propre |
+
+### Géométrie visible vs tampon (0008)
+
+Le `S_FMT` suit la taille codée, donc le mode du CRTC, et le framebuffer DRM
+reste dimensionné sur ce tampon. En revanche l'AVFrame doit décrire la
+**picture visible** : quand un flux est plus court que le mode (VOD 3840x1606
+dans un tampon 3840x2160), Kodi déduit `SRC_W`/`SRC_H` de l'AVFrame et scanne
+sinon les lignes de padding comme de l'image (zone rose). Le hwaccel publie
+donc `AVFrame.width/height = avctx->width/height` et
+`crop_bottom = capture_height - visible_height` (554 lignes dans l'exemple),
+avec `crop_right` symétrique pour un padding horizontal ; le cas HEVC
+3840x2160 codé 3840x2176 donne `crop_bottom=16`. Le mode peut dépasser la
+hauteur visible (même largeur) : ces lignes sont du padding recadré, pas un
+scalage — au-delà du mode, ou à autre largeur, l'AFBC reste refusé pour ne pas
+réintroduire le chroma à zéro du scaler VI. Le calcul est pur et testé sans
+matériel (`checks.<system>.afbc-selection`) ; l'effet visuel sur le banc reste
+à vérifier.

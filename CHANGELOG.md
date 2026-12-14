@@ -70,6 +70,20 @@ toujours pas mesuré (voir le README, § État vérifié).
 
 ### Fixed
 
+- **Zone rose sur un flux AFBC plus court que le tampon (0008).** Le
+  `VIDIOC_S_FMT` de capture et le framebuffer DRM gardent la taille du mode,
+  mais l'AVFrame portait cette même taille et aucun crop : Kodi mappait
+  `SRC_W`/`SRC_H` sur le tampon entier et affichait le padding en image (VOD
+  3840x1606 dans un mode 3840x2160). Le hwaccel publie désormais la taille
+  visible (`avctx->width/height`) sur `AVFrame.width/height` et le padding en
+  `crop_right`/`crop_bottom` — par exemple `crop_bottom=554` pour 1606 dans
+  2160, et `crop_bottom=16` pour un HEVC 3840x2160 codé 3840x2176. La sélection
+  accepte aussi une picture plus courte que le mode à largeur égale (le
+  contraire imposerait le scaler VI et son chroma AFBC à zéro). Le calcul pur
+  vit dans `v4l2_request_afbc.h` et est couvert par `checks.<system>.afbc-selection`
+  (sans ioctl, x86_64 et aarch64) ; le chemin linéaire et le descripteur DRM
+  ne changent pas. **Non mesuré sur le banc** : seule la géométrie userspace
+  est vérifiée ici.
 - **AFBC jamais sélectionné sur un flux HEVC : comparaison sur la taille codée
   (0005).** HEVC padde la picture au multiple de CTU — un 3840x2160 est codé
   3840x2176, un 1920x1080 est codé 1920x1088 — alors que le mode du CRTC et le

@@ -190,9 +190,11 @@
                 LD_LIBRARY_PATH=${pkgs.lib.getLib ffmpeg}/lib ./check | tee $out
               '';
 
-          # Selection AFBC : test PUR de la boucle d'enumeration, sans /dev/dri.
-          # P010 enumere avant AS01 ne doit jamais faire choisir P010 ; c'est
-          # le defaut K2b que le seul test de transport ne voyait pas.
+          # Selection/geometrie AFBC : test PUR de la boucle d'enumeration et
+          # du crop, sans /dev/dri. P010 enumere avant AS01 ne doit jamais
+          # faire choisir P010 (defaut K2b) ; un VOD 3840x1606 dans un tampon
+          # 3840x2160 doit rester en AFBC, donner crop_bottom=554, et refuser
+          # une largeur ou une hauteur qui debordent du mode.
           afbc-selection =
             let
               ffmpeg = self.packages.${system}.ffmpeg-v4l2request;

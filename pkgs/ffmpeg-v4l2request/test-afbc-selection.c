@@ -8,7 +8,10 @@
  *   - seules les entrees .afbc sont retenues ;
  *   - l'ordre d'enumeration est respecte ;
  *   - la profondeur est respectee ;
- *   - la decision 1:1 compare la taille affichee au mode, pas le coded.
+ *   - la decision 1:1 compare la taille affichee au mode, pas le coded ;
+ *   - une picture plus courte que le mode (meme largeur) reste en AFBC ;
+ *   - la geometrie AFBC publie la taille visible sur l'AVFrame et le padding
+ *     en crop_right/crop_bottom, sans toucher au S_FMT ni au framebuffer DRM.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -61,6 +64,40 @@ static int expect_display(const char *name, unsigned mode_w, unsigned mode_h,
     return 0;
 }
 
+static int expect_geometry(const char *name, int capture_w, int capture_h,
+                           int visible_w, int visible_h,
+                           int want_found, int want_w, int want_h,
+                           int want_right, int want_bottom)
+{
+    struct v4l2_request_afbc_geometry geo;
+    int found = v4l2_request_afbc_geometry(capture_w, capture_h,
+                                           visible_w, visible_h, &geo);
+
+    if (found != want_found) {
+        fprintf(stderr, "%s: expected found=%d, got %d\n", name, want_found, found);
+        return 0;
+    }
+    if (!want_found) {
+        printf("%-32s -> refuse (AVFrame intact)\n", name);
+        return 1;
+    }
+
+    if (geo.width != want_w || geo.height != want_h ||
+        geo.crop_left != 0 || geo.crop_top != 0 ||
+        geo.crop_right != want_right || geo.crop_bottom != want_bottom) {
+        fprintf(stderr,
+                "%s: capture %dx%d visible %dx%d: expected %dx%d crop %d/%d, got %dx%d crop %d/%d\n",
+                name, capture_w, capture_h, visible_w, visible_h,
+                want_w, want_h, want_right, want_bottom,
+                geo.width, geo.height, geo.crop_right, geo.crop_bottom);
+        return 0;
+    }
+
+    printf("%-32s -> %dx%d crop_right=%d crop_bottom=%d\n", name,
+           geo.width, geo.height, geo.crop_right, geo.crop_bottom);
+    return 1;
+}
+
 int main(void)
 {
     const uint32_t p010_then_as01[] = { P010_F, AFBC10 };
@@ -89,6 +126,27 @@ int main(void)
     ok &= expect_display("coded padding ignored", 3840, 2160, 3840, 2160, 1);
     ok &= expect_display("different mode", 1280, 720, 3840, 2160, 0);
     ok &= expect_display("no mode", 0, 0, 3840, 2160, 0);
+    /* Un VOD 3840x1606 tient dans le mode 3840x2160 : lignes de padding. */
+    ok &= expect_display("visible below mode", 3840, 2160, 3840, 1606, 1);
+    /* Au-dela du mode, ou a une autre largeur : scaler VI, donc lineaire. */
+    ok &= expect_display("visible above mode", 3840, 2160, 3840, 2200, 0);
+    ok &= expect_display("narrower display", 3840, 2160, 1920, 1080, 0);
+
+    /* Geometrie AFBC : le S_FMT suit le mode, l'AVFrame suit le visible. */
+    ok &= expect_geometry("VOD 1606 dans 2160", 3840, 2160, 3840, 1606,
+                          1, 3840, 1606, 0, 554);
+    /* HEVC 4K : 3840x2176 code pour 3840x2160 affiche. */
+    ok &= expect_geometry("coded CTU padding", 3840, 2176, 3840, 2160,
+                          1, 3840, 2160, 0, 16);
+    ok &= expect_geometry("largeur de padding", 3860, 2160, 3840, 2160,
+                          1, 3840, 2160, 20, 0);
+    ok &= expect_geometry("visible == capture", 3840, 2160, 3840, 2160,
+                          1, 3840, 2160, 0, 0);
+    /* Visible plus grand que le tampon : on ne touche pas a l'AVFrame. */
+    ok &= expect_geometry("visible beyond capture", 3840, 2160, 3840, 2200,
+                          0, 0, 0, 0, 0);
+    ok &= expect_geometry("missing size", 0, 0, 3840, 2160,
+                          0, 0, 0, 0, 0);
 
     return ok ? 0 : 1;
 }
