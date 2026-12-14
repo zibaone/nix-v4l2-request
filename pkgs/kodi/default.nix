@@ -77,6 +77,10 @@ in
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
       ./patches/0013-drmprime-afbc-mode-par-flux.patch
+      # 0015 : le renderer DRMPRIME natif ne doit pas epinger le buffer
+      # affiche. Sans 0011 le flip n'etait pas attendu ; avec 0011 la fence de
+      # sortie suffit et l'epinglage ne fait que vider le pool de rendu.
+      ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -189,6 +193,13 @@ in
         || { echo "0013 : GetVideoMode est absent de DRMUtils.h" >&2; exit 1; }
       grep -q 'm_mode->hdisplay' xbmc/windowing/gbm/drm/DRMUtils.cpp \
         || { echo "0013 : GetVideoMode ne lit pas le mode du CRTC" >&2; exit 1; }
+
+      # 0015 : le correctif doit retirer l'epinglage dans le renderer DRMPRIME
+      # natif, pas dans le GLES (qui garde sa propre logique de fence).
+      grep -A12 'bool CRendererDRMPRIME::NeedBuffer(int index)' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+        | grep -q 'return false;' \
+        || { echo "0015 : le buffer affiche est encore epingle" >&2; exit 1; }
 
       # 0014 : journaliser fourcc, taille, plans, modificateur et flags juste
       # avant drmModeAddFB2WithModifiers, point de bascule du tampon decode vers
