@@ -85,8 +85,7 @@ let
       # laisse la place aux frames 8 et 10 bits ; les controles par frame
       # portent toujours les vrais parametres.
       ./patches/0007-v4l2-request-vp9-probe-10bit.patch
-      # 0008 : geometrie AFBC. Le S_FMT et le descripteur DRM gardent la
-      # taille du mode/tampon, mais l'AVFrame publie la taille visible
+      # 0008 : geometrie AFBC. L'AVFrame publie la taille visible
       # (avctx->width/height) et le padding en crop_right/crop_bottom : sans
       # cela Kodi mappe SRC_W/SRC_H sur le tampon entier et scanne le padding
       # comme de l'image (zone rose sur un VOD 3840x1606 dans un mode 4K).
@@ -95,6 +94,12 @@ let
       # scalage VI (qui ramenerait la chroma AFBC a zero). Le calcul pur est
       # dans v4l2_request_afbc.h et est couvert par le test `afbc-selection`.
       ./patches/0008-v4l2-request-afbc-visible-geometry.patch
+      # 0009 : le S_FMT AFBC doit réellement suivre le mode du CRTC. Sans ça,
+      # le pilote garde la hauteur codée du flux (3840x1604), non multiple de
+      # 16 : le plan DRM recadre un buffer AFBC non aligné et affiche des
+      # stries horizontales. Le mode fournit un tampon 3840x2160 et 0008
+      # publie alors crop_bottom=556 pour ne scanner que l'image visible.
+      ./patches/0009-v4l2-request-afbc-buffer-suit-le-mode.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [
