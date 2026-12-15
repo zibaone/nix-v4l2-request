@@ -1,0 +1,74 @@
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -330,12 +330,37 @@
+  * driver qui a ajuste AS01 en P010 est detecte par le fourcc negocie : pas de
+  * crop sur un tampon qui n'est pas compresse.
+  */
++/*
++ * Le noyau H616 publie le rectangle COMPOSE du tampon AFBC : pour le H.265
++ * l'image commence 4 lignes plus bas, et COMPOSE_BOUNDS couvre la surface
++ * reellement ecrite (image + 4). Le framebuffer DRM doit prendre bounds, pas
++ * la hauteur S_FMT, sinon les dernieres lignes sont coupees et le plan afbc
++ * non aligne affiche des stries. Sans selection, on garde le S_FMT.
++ */
++static void v4l2_request_afbc_selection(V4L2RequestContext *ctx,
++                                        int *top, int *bounds_h)
++{
++    struct v4l2_selection sel = {
++        .type = ctx->format.type,
++        .target = V4L2_SEL_TGT_COMPOSE,
++    };
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0)
++        *top = sel.r.top > 0 ? sel.r.top : 0;
++
++    sel.target = V4L2_SEL_TGT_COMPOSE_BOUNDS;
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0 &&
++        sel.r.height > (unsigned int)*bounds_h)
++        *bounds_h = sel.r.height;
++}
++
+ static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+     struct v4l2_request_afbc_geometry geo;
+     uint32_t pixelformat;
+     int capture_w, capture_h;
++    int surface_h, picture_top = 0;
+     int afbc = 0;
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
+@@ -361,10 +386,18 @@
+     if (!afbc)
+         return;
+ 
+-    if (!v4l2_request_afbc_geometry(capture_w, capture_h,
++    surface_h = capture_h;
++    v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
++
++    if (!v4l2_request_afbc_geometry(capture_w, surface_h,
+                                     avctx->width, avctx->height, &geo))
+         return;
+ 
++    geo.crop_top = picture_top;
++    geo.crop_bottom = surface_h - picture_top - avctx->height;
++    if (geo.crop_bottom < 0)
++        geo.crop_bottom = 0;
++
+     frame->width       = geo.width;
+     frame->height      = geo.height;
+     frame->crop_left   = geo.crop_left;
+@@ -373,9 +406,9 @@
+     frame->crop_bottom = geo.crop_bottom;
+ 
+     av_log(avctx, AV_LOG_DEBUG,
+-           "%s: AFBC capture %dx%d, picture %dx%d, crop_right=%d crop_bottom=%d\n",
+-           __func__, capture_w, capture_h, frame->width, frame->height,
+-           frame->crop_right, frame->crop_bottom);
++           "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%d crop_top=%d crop_right=%d crop_bottom=%d\n",
++           __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
++           frame->crop_left, frame->crop_top, frame->crop_right, frame->crop_bottom);
+ }
+ 
+ static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)

@@ -100,6 +100,11 @@ let
       # stries horizontales. Le mode fournit un tampon 3840x2160 et 0008
       # publie alors crop_bottom=556 pour ne scanner que l'image visible.
       ./patches/0009-v4l2-request-afbc-buffer-suit-le-mode.patch
+      # 0010 : lire le rectangle COMPOSE/BOUNDS publie par le noyau pour le
+      # H.265 AFBC (image decalee de 4 lignes, surface = image + 4). Kodi
+      # recadre ainsi SRC_Y/SRC_H sur la vraie image et construit le FB sur la
+      # surface ecrite ; sans selection, le comportement 0008 reste.
+      ./patches/0010-v4l2-request-afbc-compose.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [
