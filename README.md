@@ -102,6 +102,32 @@ Conséquences :
   ligne d'erreur par ouverture, ce qui est le prix d'un défaut à `true` sur une
   machine sans VPU exploitable (x86 sans `/dev/video*` en Request API).
 
+## Veille amont — Kodi 22 et pools DRMPRIME (2026-12-15)
+
+- **Kodi 22.0 RC2** : tag `22.0rc2-Piers` (commit de tag `d686683a55d5`,
+  committer 2026-11-09T22:45:49Z, release 2026-11-10), **FFmpeg 9.0.2**
+  (`tools/depends/target/ffmpeg/FFMPEG-VERSION`). Le fichier
+  `DVDVideoCodecDRMPRIME.cpp` du tag contient le rework des pools
+  (`m_hwVideoBufferPool`, `m_swVideoBufferPool` recréé si
+  `!IsCompatible(pix_fmt, size)`, `CVideoBufferPoolDMA`) ; les commits sont
+  `cfd5fdb03ac1` « DRMPRIME: recreate the software-decode pool on video size
+  change », `76f18da8e2d2` « DRMPRIME: return concrete buffer types from the
+  decode pools » et `ff6429871e6e` « pool-configured guard and lifetime
+  comments » (2026-08-13). Le tag `21.3-Omega` n'a que l'ancien
+  `m_videoBufferPool` ; aucune 21.x après 21.3.
+- **Portée pour ce dépôt** : `ffmpeg-v4l2request` est FFmpeg **6.1.6** et
+  `kodi` **21.3** (voir plus haut). Tester Kodi 22 avec décodage matériel
+  exige de porter la série `v4l2-request` sur FFmpeg 9.0.2 **et** les
+  patches Kodi 22 : ce n'est pas un bump de version. Pour le kiosque 21.3,
+  le chemin court est un backport des trois commits de pools DRMPRIME (le
+  crash de fermeture de flux observé sur 21.3 est absent du rework 22).
+- **Ne pas confondre avec #29160** : MPEG-2 en repli logiciel sur RK3576
+  (YU12 planaire refusé par VOP2, GLES refuse `drm_prime` ; issue ouverte,
+  créée 2026-09-02, milestone « Q 23.0 Alpha 1 », labels `Triage: Needed` ;
+  contournement rapporté : `videoplayer.useprimerenderer = 1` / renderer
+  EGL). Le rework des pools ne le corrige pas : l'issue est constatée sur
+  K22-beta2, qui a déjà le rework.
+
 ## Élagage
 
 Deux niveaux, séparés volontairement. Le détail chiffré et les leviers restants
