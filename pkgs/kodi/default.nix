@@ -127,13 +127,25 @@ in
       grep -q 'bool FindGuiPlane()' xbmc/windowing/gbm/drm/DRMUtils.h \
         || { echo "0006 : FindGuiPlane est absent de DRMUtils.h" >&2; exit 1; }
 
-      # Le 0007 alimente les offsets de crop : sans les deux champs, le
-      # framebuffer garderait la taille visible et l'offset serait perdu.
+      # Le 0007 alimente les quatre offsets de crop : sans les champs, le
+      # framebuffer garderait la taille visible et une marge basse/droite non
+      # nulle serait scannée comme du padding (zone rose en AFBC).
       grep -q 'm_xOffset' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h \
         || { echo "0007 : VideoPicture n'a pas m_xOffset" >&2; exit 1; }
+      grep -q 'm_bottomOffset' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h \
+        || { echo "0007 : VideoPicture n'a pas m_bottomOffset" >&2; exit 1; }
+      grep -q 'pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0007 : crop_bottom n'est pas propagé à VideoPicture" >&2; exit 1; }
       grep -q 'buffer->GetXOffset() << 16' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0007 : SRC_X ne porte pas l'offset de crop" >&2; exit 1; }
+      grep -q 'buffer->GetRightOffset()' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        || { echo "0007 : le framebuffer n'inclut pas le crop droit" >&2; exit 1; }
+      grep -q 'buffer->GetBottomOffset()' \
+        xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+        || { echo "0007 : le framebuffer n'inclut pas le crop bas" >&2; exit 1; }
 
       # Le 0008 restreint la recherche du plan GUI au CRTC du connecteur. Sans
       # lui la compilation passe et Kodi continue de choisir un plan d'un CRTC
@@ -210,15 +222,17 @@ in
         xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h \
         || { echo "0016 : le pool de rendu n'est pas a 12" >&2; exit 1; }
 
-      # 0014 : journaliser fourcc, taille, plans, modificateur et flags juste
-      # avant drmModeAddFB2WithModifiers, point de bascule du tampon decode vers
-      # le plan DRM. Un diff ne s applique plus ici : 0007 et 0011 ont deja
-      # reecrit ce bloc (hunk en echec a la ligne 117). Le saut de ligne vient
-      # d un ANSI-C quoting, car dans une chaine Nix le \n reste litteral.
+      # 0014 : journaliser fourcc, taille, plans, modificateur, flags et les
+      # quatre marges de crop juste avant drmModeAddFB2WithModifiers, point de
+      # bascule du tampon decode vers le plan DRM. Un diff ne s applique plus
+      # ici : 0007 et 0011 ont deja reecrit ce bloc (hunk en echec a la ligne
+      # 117). Le saut de ligne vient d un ANSI-C quoting, car dans une chaine
+      # Nix le \n reste litteral. Les quatre marges rendent visible un crop
+      # bas/droit non nul (crop=0+0+0+554 sur le flux 3840x1606).
       substituteInPlace \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         --replace-fail '  // add the video frame FB' \
-        $'  CLog::Log(LOGINFO, "CVideoLayerBridgeDRMPRIME::Map fourcc=0x{:x} {}x{} planes={} modifier=0x{:x} flags=0x{:x} crop={}+{}", layer->format, buffer->GetWidth(), buffer->GetHeight(), layer->nb_planes, modifier[0], flags, buffer->GetXOffset(), buffer->GetYOffset());\n  // add the video frame FB'
+        $'  CLog::Log(LOGINFO, "CVideoLayerBridgeDRMPRIME::Map fourcc=0x{:x} {}x{} planes={} modifier=0x{:x} flags=0x{:x} crop={}+{}+{}+{}", layer->format, buffer->GetWidth(), buffer->GetHeight(), layer->nb_planes, modifier[0], flags, buffer->GetXOffset(), buffer->GetYOffset(), buffer->GetRightOffset(), buffer->GetBottomOffset());\n  // add the video frame FB'
       grep -q 'VideoLayerBridgeDRMPRIME::Map fourcc=' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
         || { echo "0014 : le journal AddFB2 est absent" >&2; exit 1; }

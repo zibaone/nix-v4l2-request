@@ -65,34 +65,33 @@ index 484ac01..bfb2bbe 100644
  
      if (pConfig->device_type == AV_HWDEVICE_TYPE_DRM)
      {
-@@ -319,6 +321,26 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+@@ -319,6 +321,25 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
  
          if (!device)
            device = drm->GetRenderDevicePath();
 +
-+        // AFBC n'est correct qu'en 1:1. Le decompresseur AFBC du DE33 alimente
-+        // le melangeur sans defaut, mais des que le scaler du canal VI est
-+        // engage la chroma d'un flux AFBC arrive a zero (image verte). On ne
-+        // publie donc le mode du CRTC — pas la taille de rendu de la GUI, qui
-+        // vaut 1080p sur un ecran 4K — que si le flux decode fait exactement
-+        // cette taille. FFmpeg recompare la taille codee et garde le P010
-+        // lineaire sinon ; la garde 0010 renvoie ce P010 large au GLES.
++        // AFBC reste correct sans scaler horizontal : la largeur du flux doit
++        // egaler celle du CRTC. Un flux VOD plus court (3840x1606 dans un mode
++        // 3840x2160) garde l'AFBC : le tampon suit le mode et les lignes en
++        // trop sont publiees comme crop_bottom par FFmpeg 0008, puis recadrees
++        // par 0007 sur SRC_W/SRC_H. Toute autre largeur engagerait le scaler VI
++        // (chroma AFBC a zero) et reste sur le chemin lineaire.
 +        unsigned int modeWidth = 0;
 +        unsigned int modeHeight = 0;
 +        if (drm->GetVideoMode(modeWidth, modeHeight) && hints.width > 0 && hints.height > 0 &&
 +            static_cast<unsigned int>(hints.width) == modeWidth &&
-+            static_cast<unsigned int>(hints.height) == modeHeight)
++            static_cast<unsigned int>(hints.height) <= modeHeight)
 +        {
 +          av_dict_set(&deviceOpts, "afbc_mode",
 +                      StringUtils::Format("{}x{}", modeWidth, modeHeight).c_str(), 0);
 +          CLog::Log(LOGDEBUG,
-+                    "CDVDVideoCodecDRMPRIME::{} - AFBC 1:1, stream size matches mode {}x{}",
-+                    __FUNCTION__, modeWidth, modeHeight);
++                    "CDVDVideoCodecDRMPRIME::{} - AFBC mode fits stream {}x{} (mode {}x{})",
++                    __FUNCTION__, hints.width, hints.height, modeWidth, modeHeight);
 +        }
        }
  #endif
  
-@@ -328,11 +350,14 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
+@@ -328,11 +349,14 @@ bool CDVDVideoCodecDRMPRIME::Open(CDVDStreamInfo& hints, CDVDCodecOptions& optio
      }
  
      CLog::Log(LOGDEBUG,
