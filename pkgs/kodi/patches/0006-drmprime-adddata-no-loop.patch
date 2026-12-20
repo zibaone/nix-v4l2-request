@@ -1,0 +1,95 @@
+CDVDVideoCodecDRMPRIME: ne plus renvoyer false sur erreur fatale de AddData
+
+CVideoPlayerVideo::Process() traite un retour false de AddData() comme
+« paquet non consomme » : il le remet en tete de file et le reemet a
+l'infini. Or AddData() renvoyait false pour toute erreur de
+avcodec_send_packet() autre que AVERROR_EOF / AVERROR_INVALIDDATA.
+
+Sur une session V4L2 Request abandonnee par le pilote (meson-amvdec,
+image H.264 incomplete), FFmpeg renvoyait -1 (-EPERM) : Kodi a boucle
+onze heures sur le meme paquet, ~110 % de CPU, en journalisant
+CDVDVideoCodecDRMPRIME::AddData - send packet failed: Operation not
+permitted (-1).
+
+Reserver false a AVERROR(EAGAIN), seul cas ou le paquet n'a pas ete
+consomme ; sur toute autre erreur, consommer le paquet (return true) et
+limiter le journal a la premiere erreur de la rafale (compteur remis a
+zero dans Open() et Reset()). Les cas toleres AVERROR_EOF et
+AVERROR_INVALIDDATA gardent leur comportement (paquet consomme).
+L'echec d'av_packet_alloc ne renvoie plus false non plus.
+
+---
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -294,6 +294,7 @@
+     return false;
+ 
+   m_hints = hints;
++  m_sendPacketErrors = 0;
+ 
+   const AVCodecHWConfig* pConfig = FindHWConfig(pCodec);
+   if (pConfig && (pConfig->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+@@ -415,7 +416,7 @@
+   {
+     CLog::Log(LOGERROR, "CDVDVideoCodecDRMPRIME::{} - av_packet_alloc failed: {}", __FUNCTION__,
+               strerror(errno));
+-    return false;
++    return true;
+   }
+ 
+   avpkt->data = packet.pData;
+@@ -439,14 +440,26 @@
+ 
+   if (ret == AVERROR(EAGAIN))
+     return false;
+-  else if (ret)
++
++  if (ret)
+   {
+-    char err[AV_ERROR_MAX_STRING_SIZE] = {};
+-    av_strerror(ret, err, AV_ERROR_MAX_STRING_SIZE);
+-    CLog::Log(LOGERROR, "CDVDVideoCodecDRMPRIME::{} - send packet failed: {} ({})", __FUNCTION__,
+-              err, ret);
+-    if (ret != AVERROR_EOF && ret != AVERROR_INVALIDDATA)
+-      return false;
++    // Only EAGAIN means the packet was not consumed and must be sent again.
++    // Returning false for a fatal error makes CVideoPlayerVideo::Process()
++    // requeue the same packet forever (measured: an aborted V4L2 request
++    // session returned EPERM and looped for hours). Consume the packet and
++    // rate-limit the log to the first error of the burst.
++    if (m_sendPacketErrors++ == 0)
++    {
++      char err[AV_ERROR_MAX_STRING_SIZE] = {};
++      av_strerror(ret, err, AV_ERROR_MAX_STRING_SIZE);
++      CLog::Log(LOGERROR,
++                "CDVDVideoCodecDRMPRIME::{} - send packet failed: {} ({}); consuming packet",
++                __FUNCTION__, err, ret);
++    }
++  }
++  else
++  {
++    m_sendPacketErrors = 0;
+   }
+ 
+   return true;
+@@ -454,6 +467,8 @@
+ 
+ void CDVDVideoCodecDRMPRIME::Reset()
+ {
++  m_sendPacketErrors = 0;
++
+   if (!m_pCodecContext)
+     return;
+ 
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
+@@ -40,6 +40,7 @@
+ 
+   std::string m_name;
+   int m_codecControlFlags = 0;
++  unsigned int m_sendPacketErrors = 0;
+   CDVDStreamInfo m_hints;
+   double m_DAR = 1.0;
+   AVCodecContext* m_pCodecContext = nullptr;

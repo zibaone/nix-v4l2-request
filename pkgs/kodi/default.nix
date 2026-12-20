@@ -27,6 +27,11 @@
 #    (DMA_BUF_SYNC_READ) — l'ordre passe ensuite par `dma_resv` côté noyau
 #    (patch cedrus), et `NeedBuffer()` n'a plus à retenir les buffers sur une
 #    fence EGL que panfrost ne signale pas pour les imports DRM PRIME.
+#  - garde-fou AddData (0006) : sur erreur fatale de avcodec_send_packet(),
+#    `CDVDVideoCodecDRMPRIME::AddData()` renvoyait false ; `CVideoPlayerVideo`
+#    réémettait alors le même paquet à l'infini. false est désormais réservé à
+#    `AVERROR(EAGAIN)` ; les autres erreurs consomment le paquet et le journal
+#    est limité à la première erreur de la rafale.
 #
 # Sur 21.3 + la série ffmpeg 6.0/6.1 (device_type = DRM) le comportement est
 # identique SANS le patch 0001 ; il est là pour la variante ffmpeg 7+, où le
@@ -57,6 +62,7 @@ in
       ./patches/0003-gbm-async-fence-disable-env.patch
       ./patches/0004-renderer-configure-timeout.patch
       ./patches/0005-drmprime-import-sync-file.patch
+      ./patches/0006-drmprime-adddata-no-loop.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -85,6 +91,12 @@ in
       grep -q 'DMA_BUF_IOCTL_IMPORT_SYNC_FILE' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
         || { echo "0005 : l'import de la fence GPU dans le dma-buf est absent" >&2; exit 1; }
+
+      # Le 0006 garde false pour EAGAIN : s'il s'appliquait au mauvais endroit,
+      # la boucle de réémission du paquet pourrait revenir sans bruit.
+      grep -q 'if (m_sendPacketErrors++ == 0)' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0006 : le garde-fou AddData est absent" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
