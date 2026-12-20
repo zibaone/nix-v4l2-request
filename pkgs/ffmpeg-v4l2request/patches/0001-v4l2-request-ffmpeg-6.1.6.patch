@@ -31,6 +31,27 @@ FindHWConfig() de Kodi 21.3 accepte (il exige device_type == DRM) ; il n'y a don
 PAS de type AV_HWDEVICE_TYPE_V4L2REQUEST ici — celui-ci n'apparaît que dans la
 série LibreELEC master (FFmpeg 7+), et `ffmpeg -hwaccels` ne peut pas le lister.
 
+Gestion des erreurs de requête (2026-12-20, nix-v4l2-request)
+--------------------------------------------------------------
+Ajout local à la série (absent du patch LibreELEC 12) dans
+libavcodec/v4l2_request.{c,h} :
+
+  - `v4l2_request_dequeue_buffer()` recopie `buffer.flags` ;
+  - `v4l2_request_queue_decode()` lit `V4L2_BUF_FLAG_ERROR` sur les buffers
+    output/capture déqueués et abandonne la frame avec AVERROR_INVALIDDATA
+    au lieu de la livrer (`// TODO: check errors`) ;
+  - un échec d'ioctl (queue, request, select, dequeue, reinit) renvoie
+    AVERROR_INVALIDDATA au lieu de -1 (qui vaut AVERROR(EPERM) une fois
+    remonté par AVCodec), avec un journal unique par contexte ; le contexte
+    est ensuite marqué `failed` pour échouer vite sans nouvel ioctl.
+
+Motif : `meson-amvdec` sur image H.264 incomplète rend la frame en
+VB2_BUF_STATE_ERROR puis abandons la session (`vb2_queue_error`), donc les
+ioctl suivants renvoient -EPERM. Kodi 21.3 traite EPERM comme une erreur
+fatale de `avcodec_send_packet()` et réémet le même paquet à l'infini ;
+AVERROR_INVALIDDATA est toléré (paquet consommé) par AddData(). Le
+contexte en échec n'est pas réutilisable : Kodi rouvre le décodeur au zap.
+
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
 --- a/configure
@@ -429,10 +450,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..813c1b3
+index 0000000..fd1e987
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1079 @@
+@@ -0,0 +1,1149 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -620,6 +641,7 @@ index 0000000..813c1b3
 +        return ret;
 +
 +    buf->buffer.timestamp = buffer.timestamp;
++    buf->buffer.flags = buffer.flags;
 +    return 0;
 +}
 +
@@ -708,28 +730,46 @@ index 0000000..813c1b3
 +    fd_set except_fds;
 +    int ret;
 +
++    if (ctx->failed)
++        return AVERROR_INVALIDDATA;
++
 +    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d\n", __func__,
 +           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice);
 +
 +    ret = v4l2_request_set_controls(ctx, req->request_fd, control, count);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: set controls failed for request %d, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: set controls failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    memset(req->output.addr + req->output.used, 0, AV_INPUT_BUFFER_PADDING_SIZE * 4);
 +
 +    ret = v4l2_request_queue_buffer(ctx, req->request_fd, &req->output, last_slice ? 0 : V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: queue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: queue output buffer %d failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->output.index, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    if (first_slice) {
 +        ret = v4l2_request_queue_buffer(ctx, -1, &req->capture, 0);
 +        if (ret < 0) {
-+            av_log(avctx, AV_LOG_ERROR, "%s: queue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
-+            return -1;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR, "%s: queue capture buffer %d failed for request %d, %s (%d); failing decode\n",
++                       __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            return AVERROR_INVALIDDATA;
 +        }
 +    }
 +
@@ -738,7 +778,11 @@ index 0000000..813c1b3
 +    // 4. queue request and wait
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: queue request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: queue request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    }
 +
@@ -747,34 +791,71 @@ index 0000000..813c1b3
 +
 +    ret = select(req->request_fd + 1, NULL, NULL, &except_fds, &tv);
 +    if (ret == 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: request %d timeout\n", __func__, req->request_fd);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: request %d timeout; failing decode\n", __func__, req->request_fd);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    } else if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: select request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: select request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    }
 +
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->output.index, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        goto fail;
 +    }
 +
 +    if (last_slice) {
 +        ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
 +        if (ret < 0) {
-+            av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
-+            return -1;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d); failing decode\n",
++                       __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++                ctx->error_logged = 1;
++            }
++            goto fail;
 +        }
 +    }
 +
-+    // TODO: check errors
-+    // buffer.flags & V4L2_BUF_FLAG_ERROR
++    /*
++     * A VB2_BUF_STATE_ERROR completion sets V4L2_BUF_FLAG_ERROR on the
++     * dequeued buffer. Drop this frame instead of handing it to the
++     * decoder: meson-amvdec returns an incomplete picture this way and then
++     * aborts the session, which makes the next ioctl fail with -EPERM.
++     */
++    if ((req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ||
++        (last_slice && (req->capture.buffer.flags & V4L2_BUF_FLAG_ERROR))) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
++                   __func__, (req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ? "output" : "capture");
++            ctx->error_logged = 1;
++        }
++        /* Keep the request reusable if the driver did not abort the session. */
++        ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++        if (ret < 0)
++            ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
++    }
 +
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    if (last_slice)
@@ -783,19 +864,29 @@ index 0000000..813c1b3
 +    return 0;
 +
 +fail:
++    ctx->failed = 1;
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n",
++               __func__, req->output.index, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n",
++               __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n",
++               __func__, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
-+    return -1;
++    return AVERROR_INVALIDDATA;
 +}
 +
 +int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
@@ -1514,10 +1605,10 @@ index 0000000..813c1b3
 +}
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
 new file mode 100644
-index 0000000..c89600f
+index 0000000..851f598
 --- /dev/null
 +++ b/libavcodec/v4l2_request.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,87 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1551,6 +1642,14 @@ index 0000000..c89600f
 +    enum v4l2_buf_type output_type;
 +    struct v4l2_format format;
 +    int timestamp;
++    /*
++     * Set when a V4L2 ioctl fails after the driver aborted the session
++     * (vb2 marks the queues errored and further ioctls return -EPERM).
++     * Further decodes then fail fast with AVERROR_INVALIDDATA without
++     * issuing ioctls in a loop. error_logged limits the single error log.
++     */
++    int failed;
++    int error_logged;
 +} V4L2RequestContext;
 +
 +typedef struct V4L2RequestBuffer {
