@@ -94,7 +94,7 @@ in
 
       # Le 0006 garde false pour EAGAIN : s'il s'appliquait au mauvais endroit,
       # la boucle de réémission du paquet pourrait revenir sans bruit.
-      grep -q 'if (m_sendPacketErrors++ == 0)' \
+      grep -q 'if (!m_sendPacketErrorLogged)' \
         xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
         || { echo "0006 : le garde-fou AddData est absent" >&2; exit 1; }
     '';
