@@ -92,6 +92,26 @@ NOTE (0005) : ce seuil de largeur est remplace par la regle 1:1 du patch
 taille affichee egale le mode publie par le lecteur sur le hwdevice DRM
 (afbc_mode), et sans mode il n est jamais demande. Le bloc ci-dessus reste
 comme historique de la mesure.
+Gestion des erreurs de requête (2026-12-20, nix-v4l2-request)
+--------------------------------------------------------------
+Ajout local à la série (absent du patch LibreELEC 12) dans
+libavcodec/v4l2_request.{c,h} :
+
+  - `v4l2_request_dequeue_buffer()` recopie `buffer.flags` ;
+  - `v4l2_request_queue_decode()` lit `V4L2_BUF_FLAG_ERROR` sur les buffers
+    output/capture déqueués et abandonne la frame avec AVERROR_INVALIDDATA
+    au lieu de la livrer (`// TODO: check errors`) ;
+  - un échec d'ioctl (queue, request, select, dequeue, reinit) renvoie
+    AVERROR_INVALIDDATA au lieu de -1 (qui vaut AVERROR(EPERM) une fois
+    remonté par AVCodec), avec un journal unique par contexte ; le contexte
+    est ensuite marqué `failed` pour échouer vite sans nouvel ioctl.
+
+Motif : `meson-amvdec` sur image H.264 incomplète rend la frame en
+VB2_BUF_STATE_ERROR puis abandons la session (`vb2_queue_error`), donc les
+ioctl suivants renvoient -EPERM. Kodi 21.3 traite EPERM comme une erreur
+fatale de `avcodec_send_packet()` et réémet le même paquet à l'infini ;
+AVERROR_INVALIDDATA est toléré (paquet consommé) par AddData(). Le
+contexte en échec n'est pas réutilisable : Kodi rouvre le décodeur au zap.
 
 diff --git a/configure b/configure
 index 3c39ff3..5e869bc 100755
@@ -491,10 +511,1442 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..2b2bf75
+index 0000000..2fdd069
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1187 @@
+@@ -0,0 +1,1432 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include <drm_fourcc.h>
++#include <fcntl.h>
++#include <libudev.h>
++#include <linux/media.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <sys/types.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "libavutil/time.h"
++#include "decode.h"
++#include "internal.h"
++#include "v4l2_request.h"
++/*
++ * AFBC capture formats. The fourccs are defined by the Allwinner media series
++ * in include/uapi/linux/videodev2.h; the linux-headers a distribution ships
++ * often predate them. Guarding the whole AFBC path with #if defined() then
++ * compiles it out silently and leaves the decoder on the linear P010/NV12
++ * output that the driver documents as too slow for 4K. Define the values
++ * locally instead: they use the same v4l2_fourcc() encoding as the kernel, so
++ * they match at runtime and no header version is required.
++ */
++#ifndef V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '0', '1')
++#endif
++#ifndef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '1', '2')
++#endif
++
++static const AVClass v4l2_request_context_class = {
++    .class_name = "V4L2RequestContext",
++    .item_name  = av_default_item_name,
++    .version    = LIBAVUTIL_VERSION_INT,
++};
++
++uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    return req ? v4l2_timeval_to_ns(&req->capture.buffer.timestamp) : 0;
++}
++
++int ff_v4l2_request_reset_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    memset(&req->drm, 0, sizeof(AVDRMFrameDescriptor));
++    req->output.used = 0;
++    return 0;
++}
++
++int ff_v4l2_request_append_output_buffer(AVCodecContext *avctx, AVFrame *frame, const uint8_t *data, uint32_t size)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    if (req->output.used + size + (AV_INPUT_BUFFER_PADDING_SIZE * 4) <= req->output.size) {
++        memcpy(req->output.addr + req->output.used, data, size);
++        req->output.used += size;
++    } else {
++        av_log(avctx, AV_LOG_ERROR, "%s: output.used=%u output.size=%u size=%u\n", __func__, req->output.used, req->output.size, size);
++    }
++    return 0;
++}
++
++static int v4l2_request_controls(V4L2RequestContext *ctx, int request_fd, unsigned long type, struct v4l2_ext_control *control, int count)
++{
++    struct v4l2_ext_controls controls = {
++        .controls = control,
++        .count = count,
++        .request_fd = request_fd,
++        .which = (request_fd >= 0) ? V4L2_CTRL_WHICH_REQUEST_VAL : 0,
++    };
++
++    if (!control || !count)
++        return 0;
++
++    return ioctl(ctx->video_fd, type, &controls);
++}
++
++static int v4l2_request_set_controls(V4L2RequestContext *ctx, int request_fd, struct v4l2_ext_control *control, int count)
++{
++    return v4l2_request_controls(ctx, request_fd, VIDIOC_S_EXT_CTRLS, control, count);
++}
++
++int ff_v4l2_request_set_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = v4l2_request_controls(ctx, -1, VIDIOC_S_EXT_CTRLS, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: set controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return ret;
++}
++
++int ff_v4l2_request_get_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = v4l2_request_controls(ctx, -1, VIDIOC_G_EXT_CTRLS, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return ret;
++}
++
++int ff_v4l2_request_query_control(AVCodecContext *avctx, struct v4l2_query_ext_ctrl *control)
++{
++    int ret;
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERY_EXT_CTRL, control);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: query control failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return 0;
++}
++
++int ff_v4l2_request_query_control_default_value(AVCodecContext *avctx, uint32_t id)
++{
++    int ret;
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_queryctrl control = {
++        .id = id,
++    };
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYCTRL, &control);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: query control failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return control.default_value;
++}
++
++static int v4l2_request_queue_buffer(V4L2RequestContext *ctx, int request_fd, V4L2RequestBuffer *buf, uint32_t flags)
++{
++    struct v4l2_plane planes[1] = {};
++    struct v4l2_buffer buffer = {
++        .type = buf->buffer.type,
++        .memory = buf->buffer.memory,
++        .index = buf->index,
++        .timestamp.tv_usec = buf->index + 1,
++        .bytesused = buf->used,
++        .request_fd = request_fd,
++        .flags = ((request_fd >= 0) ? V4L2_BUF_FLAG_REQUEST_FD : 0) | flags,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
++        planes[0].bytesused = buf->used;
++        buffer.bytesused = 0;
++        buffer.length = 1;
++        buffer.m.planes = planes;
++    }
++
++    return ioctl(ctx->video_fd, VIDIOC_QBUF, &buffer);
++}
++
++static int v4l2_request_dequeue_buffer(V4L2RequestContext *ctx, V4L2RequestBuffer *buf)
++{
++    int ret;
++    struct v4l2_plane planes[1] = {};
++    struct v4l2_buffer buffer = {
++        .type = buf->buffer.type,
++        .memory = buf->buffer.memory,
++        .index = buf->index,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
++        buffer.length = 1;
++        buffer.m.planes = planes;
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_DQBUF, &buffer);
++    if (ret < 0)
++        return ret;
++
++    buf->buffer.timestamp = buffer.timestamp;
++    buf->buffer.flags = buffer.flags;
++    return 0;
++}
++
++static int v4l2_request_stop_streaming(AVCodecContext *avctx, V4L2RequestContext *ctx, int log_level)
++{
++    int ret = 0;
++    int err;
++
++    if (ctx->video_fd < 0)
++        return 0;
++
++    /*
++     * VIDIOC_STREAMOFF drops all buffers queued on the target queue, including
++     * a CAPTURE buffer queued independently of a media request (request_fd
++     * == -1). MEDIA_REQUEST_IOC_REINIT only affects buffers attached to the
++     * request object, so it cannot release that CAPTURE buffer. Only stop a
++     * queue that is still streaming: videobuf2 rejects STREAMOFF on a stopped
++     * queue with -EINVAL.
++     */
++    if (ctx->output_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
++        if (!err) {
++            ctx->output_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: output stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
++            ret = AVERROR(errno);
++        }
++    }
++
++    if (ctx->capture_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
++        if (!err) {
++            ctx->capture_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: capture stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
++            if (!ret)
++                ret = AVERROR(errno);
++        }
++    }
++
++    return ret;
++}
++
++static const struct {
++    uint32_t pixelformat;
++    enum AVPixelFormat sw_format;
++    uint32_t drm_format;
++    uint64_t format_modifier;
++    int afbc;
++} v4l2_request_capture_pixelformats[] = {
++    { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
++    { V4L2_PIX_FMT_SUNXI_TILED_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED },
++#if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
++    { V4L2_PIX_FMT_NV15, AV_PIX_FMT_NONE, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR },
++#endif
++    { V4L2_PIX_FMT_NV16, AV_PIX_FMT_NV16, DRM_FORMAT_NV16, DRM_FORMAT_MOD_LINEAR },
++#if defined(V4L2_PIX_FMT_NV20) && defined(DRM_FORMAT_NV20)
++    { V4L2_PIX_FMT_NV20, AV_PIX_FMT_NONE, DRM_FORMAT_NV20, DRM_FORMAT_MOD_LINEAR },
++#endif
++    { V4L2_PIX_FMT_P010, AV_PIX_FMT_P010, DRM_FORMAT_P010, DRM_FORMAT_MOD_LINEAR },
++    {
++        .pixelformat = V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
++        .afbc = 1,
++        .sw_format = AV_PIX_FMT_NONE,
++        .drm_format = DRM_FORMAT_YUV420_10BIT,
++        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
++                                                   AFBC_FORMAT_MOD_SPARSE |
++                                                   AFBC_FORMAT_MOD_SPLIT),
++    },
++    {
++        .pixelformat = V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
++        .afbc = 1,
++        .sw_format = AV_PIX_FMT_NONE,
++        .drm_format = DRM_FORMAT_YUV420_8BIT,
++        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
++                                                   AFBC_FORMAT_MOD_SPARSE |
++                                                   AFBC_FORMAT_MOD_SPLIT),
++    },
++};
++
++static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestContext *ctx,
++                                           V4L2RequestDescriptor *req, struct v4l2_format *format)
++{
++    AVDRMFrameDescriptor *desc = &req->drm;
++    AVDRMLayerDescriptor *layer = &desc->layers[0];
++    uint32_t pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.pixelformat : format->fmt.pix.pixelformat;
++
++    layer->format = 0;
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat) {
++            layer->format = v4l2_request_capture_pixelformats[i].drm_format;
++            desc->objects[0].format_modifier = v4l2_request_capture_pixelformats[i].format_modifier;
++            break;
++        }
++    }
++
++    if (!layer->format) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=drm_descriptor unsupported capture pixel format %s; failing decode\n",
++                   __func__, av_fourcc2str(pixelformat));
++            ctx->error_logged = 1;
++        }
++        return AVERROR_INVALIDDATA;
++    }
++
++    desc->nb_objects = 1;
++    desc->objects[0].fd = req->capture.fd;
++    desc->objects[0].size = req->capture.size;
++
++    desc->nb_layers = 1;
++    layer->nb_planes = 1;
++
++    layer->planes[0].object_index = 0;
++    layer->planes[0].offset = 0;
++    layer->planes[0].pitch = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.plane_fmt[0].bytesperline : format->fmt.pix.bytesperline;
++
++    if (!fourcc_mod_is_vendor(desc->objects[0].format_modifier, ARM)) {
++        layer->nb_planes = 2;
++        layer->planes[1].object_index = 0;
++        layer->planes[1].offset = layer->planes[0].pitch * (V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.height : format->fmt.pix.height);
++        layer->planes[1].pitch = layer->planes[0].pitch;
++    }
++
++    return 0;
++}
++
++static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    struct timeval tv;
++    fd_set except_fds;
++    int64_t deadline, remaining;
++    const char *fail_phase = NULL;
++    const char *buf_name;
++    int fail_errno = 0;
++    int output_queued = 0;
++    int request_queued = 0;
++    int request_completed = 0;
++    int output_dequeued = 0;
++    int capture_dequeued = 0;
++    int output_dequeue_failed = 0;
++    int capture_dequeue_failed = 0;
++    int ret;
++    int err;
++
++    if (ctx->failed)
++        return AVERROR_INVALIDDATA;
++
++    /*
++     * CAPTURE is queued on the first slice and stays queued across the
++     * intermediate slices; the last slice dequeues it. Refuse to reuse a
++     * descriptor whose persistent CAPTURE state does not match the slice.
++     */
++    if (first_slice == !!req->capture_queued) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=capture_state first_slice=%d with capture_queued=%d for request %d; failing decode\n",
++                   __func__, first_slice, req->capture_queued, req->request_fd);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
++            req->capture_queued = 0;
++        return AVERROR_INVALIDDATA;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d capture_queued=%d\n", __func__,
++           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice, req->capture_queued);
++
++    ret = v4l2_request_set_controls(ctx, req->request_fd, control, count);
++    if (ret < 0) {
++        fail_phase = "set_controls";
++        fail_errno = errno;
++        goto fail;
++    }
++
++    memset(req->output.addr + req->output.used, 0, AV_INPUT_BUFFER_PADDING_SIZE * 4);
++
++    ret = v4l2_request_queue_buffer(ctx, req->request_fd, &req->output, last_slice ? 0 : V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF);
++    if (ret < 0) {
++        fail_phase = "qbuf_output";
++        fail_errno = errno;
++        goto fail;
++    }
++    output_queued = 1;
++
++    if (first_slice) {
++        ret = v4l2_request_queue_buffer(ctx, -1, &req->capture, 0);
++        if (ret < 0) {
++            fail_phase = "qbuf_capture";
++            fail_errno = errno;
++            goto fail;
++        }
++        req->capture_queued = 1;
++    }
++
++    // 4. queue request and wait
++    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL);
++    if (ret < 0) {
++        fail_phase = "request_queue";
++        fail_errno = errno;
++        goto fail;
++    }
++    request_queued = 1;
++
++    deadline = av_gettime_relative() + 2000000;
++    for (;;) {
++        remaining = deadline - av_gettime_relative();
++        if (remaining <= 0) {
++            ret = 0;
++            break;
++        }
++
++        tv.tv_sec = remaining / 1000000;
++        tv.tv_usec = remaining % 1000000;
++        FD_ZERO(&except_fds);
++        FD_SET(req->request_fd, &except_fds);
++
++        ret = select(req->request_fd + 1, NULL, NULL, &except_fds, &tv);
++        if (ret < 0 && errno == EINTR)
++            continue;
++        break;
++    }
++    if (ret == 0) {
++        fail_phase = "select_timeout";
++        fail_errno = 0;
++        goto fail;
++    } else if (ret < 0) {
++        fail_phase = "select";
++        fail_errno = errno;
++        goto fail;
++    }
++    request_completed = 1;
++
++    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
++    if (ret < 0) {
++        output_dequeue_failed = 1;
++        fail_phase = "dqbuf_output";
++        fail_errno = errno;
++        goto fail;
++    }
++    output_dequeued = 1;
++
++    if (last_slice) {
++        ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
++        if (ret < 0) {
++            capture_dequeue_failed = 1;
++            fail_phase = "dqbuf_capture";
++            fail_errno = errno;
++            goto fail;
++        }
++        capture_dequeued = 1;
++        req->capture_queued = 0;
++    }
++
++    /*
++     * A VB2_BUF_STATE_ERROR completion sets V4L2_BUF_FLAG_ERROR on the
++     * dequeued buffer. Drop this frame instead of handing it to the
++     * decoder: meson-amvdec returns an incomplete picture this way and then
++     * aborts the session, which makes the next ioctl fail with -EPERM.
++     */
++    if ((req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ||
++        (last_slice && (req->capture.buffer.flags & V4L2_BUF_FLAG_ERROR))) {
++        buf_name = (req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ? "output" : "capture";
++
++        /*
++         * On a non-final slice CAPTURE is still queued with
++         * V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF and was not dequeued; the frame
++         * cannot complete. Stop streaming to release the CAPTURE queue and
++         * make the context terminal.
++         */
++        if (!last_slice) {
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer on non-final slice; failing decode\n",
++                       __func__, buf_name);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++            if (!ctx->capture_streaming)
++                req->capture_queued = 0;
++            return AVERROR_INVALIDDATA;
++        }
++
++        /* Keep the request reusable if the driver did not abort the session. */
++        ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++        if (ret < 0) {
++            err = errno;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "%s: phase=request_reinit failed after phase=buffer_error on %s buffer for request %d, %s (%d); failing decode\n",
++                       __func__, buf_name, req->request_fd, strerror(err), err);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        } else if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
++                   __func__, buf_name);
++            ctx->error_logged = 1;
++        }
++        return AVERROR_INVALIDDATA;
++    }
++
++    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++    if (ret < 0) {
++        err = errno;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=request_reinit failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(err), err);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
++            req->capture_queued = 0;
++        return AVERROR_INVALIDDATA;
++    }
++
++    if (last_slice) {
++        ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
++        if (ret < 0) {
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        }
++        return ret;
++    }
++
++    return 0;
++
++fail:
++    ctx->failed = 1;
++    if (!ctx->error_logged) {
++        if (fail_errno)
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=%s failed for request %d, %s (%d); failing decode\n",
++                   __func__, fail_phase ? fail_phase : "unknown", req->request_fd,
++                   strerror(fail_errno), fail_errno);
++        else
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=%s request %d timeout; failing decode\n",
++                   __func__, fail_phase ? fail_phase : "unknown", req->request_fd);
++        ctx->error_logged = 1;
++    }
++
++    if (request_queued && !request_completed) {
++        /*
++         * The driver still owns the request. Do not DQBUF or REINIT it, and
++         * leave the queues untouched: teardown is deferred to decoder
++         * close/reopen (STREAMOFF in ff_v4l2_request_uninit()).
++         */
++        return AVERROR_INVALIDDATA;
++    }
++
++    if (!request_queued) {
++        /*
++         * The request was never submitted. REINIT releases controls and
++         * OUTPUT attached to the request object; it does not dequeue a
++         * CAPTURE buffer queued independently with request_fd == -1 (for
++         * example by an earlier slice). STREAMOFF below releases any queue still active.
++         */
++        if (req->request_fd >= 0) {
++            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=request_reinit cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++        }
++    } else {
++        /*
++         * The request completed. Only dequeue buffers that were queued and
++         * not already attempted; never retry the DQBUF that just failed.
++         * CAPTURE state is stored in the descriptor and persists across
++         * slices, so a failure on the last slice still sees it queued.
++         */
++        if (output_queued && !output_dequeued && !output_dequeue_failed) {
++            ret = v4l2_request_dequeue_buffer(ctx, &req->output);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=dqbuf_output cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++            else
++                output_dequeued = 1;
++        }
++        if (last_slice && req->capture_queued && !capture_dequeued && !capture_dequeue_failed) {
++            ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=dqbuf_capture cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++            else {
++                capture_dequeued = 1;
++                req->capture_queued = 0;
++            }
++        }
++        if (req->request_fd >= 0) {
++            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=request_reinit cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++        }
++    }
++
++    /*
++     * Release any buffer still queued (in particular CAPTURE queued without
++     * a request_fd or held across slices) and make the terminal state
++     * effective now instead of only at decoder close.
++     */
++    v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++    if (!ctx->capture_streaming)
++        req->capture_queued = 0;
++
++    return AVERROR_INVALIDDATA;
++}
++
++
++int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++
++    // fall back to queue each slice as a full frame
++    if ((req->output.capabilities & V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF) != V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF)
++        return v4l2_request_queue_decode(avctx, frame, control, count, 1, 1);
++
++    return v4l2_request_queue_decode(avctx, frame, control, count, first_slice, last_slice);
++}
++
++int ff_v4l2_request_decode_frame(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count)
++{
++    return v4l2_request_queue_decode(avctx, frame, control, count, 1, 1);
++}
++
++static int v4l2_request_try_framesize(AVCodecContext *avctx, uint32_t pixelformat)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_frmsizeenum frmsize = {
++        .index = 0,
++        .pixel_format = pixelformat,
++    };
++
++    if (ioctl(ctx->video_fd, VIDIOC_ENUM_FRAMESIZES, &frmsize) < 0)
++        return 0;
++
++    /*
++     * We only validate min/max framesize for V4L2_FRMSIZE_TYPE_STEPWISE here, since the alignment
++     * which is eventually needed will be done driver-side later in VIDIOC_S_FMT and there is no need
++     * validate step_width/step_height here
++     */
++    do {
++        if (frmsize.type == V4L2_FRMSIZE_TYPE_DISCRETE && frmsize.discrete.width == avctx->coded_width &&
++            frmsize.discrete.height == avctx->coded_height)
++            return 0;
++        else if ((frmsize.type == V4L2_FRMSIZE_TYPE_STEPWISE || frmsize.type == V4L2_FRMSIZE_TYPE_CONTINUOUS) &&
++                 avctx->coded_width >= frmsize.stepwise.min_width && avctx->coded_height >= frmsize.stepwise.min_height &&
++                 avctx->coded_width <= frmsize.stepwise.max_width && avctx->coded_height <= frmsize.stepwise.max_height)
++            return 0;
++
++        frmsize.index++;
++    } while (ioctl(ctx->video_fd, VIDIOC_ENUM_FRAMESIZES, &frmsize) >= 0);
++
++    av_log(avctx, AV_LOG_INFO, "%s: pixelformat %s not supported for width %u height %u\n", __func__, av_fourcc2str(pixelformat), avctx->coded_width, avctx->coded_height);
++    return -1;
++}
++
++static int v4l2_request_try_format(AVCodecContext *avctx, enum v4l2_buf_type type, uint32_t pixelformat)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_fmtdesc fmtdesc = {
++        .index = 0,
++        .type = type,
++    };
++
++    if (V4L2_TYPE_IS_OUTPUT(type)) {
++        struct v4l2_create_buffers buffers = {
++            .count = 0,
++            .memory = V4L2_MEMORY_MMAP,
++            .format.type = type,
++        };
++
++        if (ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers) < 0) {
++            av_log(avctx, AV_LOG_ERROR, "%s: create buffers failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++            return -1;
++        }
++
++        if ((buffers.capabilities & V4L2_BUF_CAP_SUPPORTS_REQUESTS) != V4L2_BUF_CAP_SUPPORTS_REQUESTS) {
++            av_log(avctx, AV_LOG_INFO, "%s: output buffer type do not support requests, capabilities %u\n", __func__, buffers.capabilities);
++            return -1;
++        }
++    }
++
++    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
++        if (fmtdesc.pixelformat == pixelformat)
++            return 0;
++
++        fmtdesc.index++;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: pixelformat %s not supported for type %u\n", __func__, av_fourcc2str(pixelformat), type);
++    return -1;
++}
++
++static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type type, uint32_t pixelformat, uint32_t buffersize)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_format format = {
++        .type = type,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
++        format.fmt.pix_mp.width = avctx->coded_width;
++        format.fmt.pix_mp.height = avctx->coded_height;
++        format.fmt.pix_mp.pixelformat = pixelformat;
++        format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
++        format.fmt.pix_mp.num_planes = 1;
++    } else {
++        format.fmt.pix.width = avctx->coded_width;
++        format.fmt.pix.height = avctx->coded_height;
++        format.fmt.pix.pixelformat = pixelformat;
++        format.fmt.pix.sizeimage = buffersize;
++    }
++
++    return ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
++}
++
++/*
++ * AFBC capture is opt-in. The decoder can write AS01/AS12, but a consumer that
++ * is not AFBC-aware -- Kodi 21.3 without the DRM PRIME scanout patch -- shows
++ * garbage for those buffers. Default off keeps every existing path identical;
++ * set V4L2_REQUEST_AFBC=1 to let the capture format selection prefer AFBC.
++ */
++static int v4l2_request_afbc_enabled(void)
++{
++    const char *env = getenv("V4L2_REQUEST_AFBC");
++
++    return env && env[0] && strcmp(env, "0");
++}
++
++/*
++ * AFBC is only needed, and only safe, above 2560 pixels wide.
++ *
++ * On DE33 the AFBC decompressor feeds the blender correctly at 1:1: the picture
++ * is clean. But as soon as the VI channel scaler is engaged, the chroma of an
++ * AFBC stream arrives as zero: the picture keeps its luma and turns green
++ * (U = V = 0). Linear P010 goes through that same scaler without any defect.
++ *
++ * Linear breaks the other way: a P010 line wider than the VI scaler line buffer
++ * (2560 pixels) produces horizontal lines. So:
++ *   - 10-bit wider than 2560 -> AFBC, which is the only working path there
++ *   - everything else        -> linear, which is correct and cheaper
++ * 8-bit AFBC is never used: it brings nothing over linear 8-bit and shows its
++ * own artefacts over moving flat areas.
++ *
++ * The rule is deliberately based on the coded size alone. Reading the display
++ * mode was tried and abandoned: Kodi answers with the size of its GUI render
++ * (1080p on a 4K screen), which sent 4K 10-bit down the broken linear path.
++ */
++#define V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH 2560
++
++static int v4l2_request_afbc_needed(AVCodecContext *avctx)
++{
++    if (!v4l2_request_afbc_enabled())
++        return 0;
++    if (!avctx->coded_width || !avctx->coded_height)
++        return 0;
++
++    return avctx->coded_width > V4L2_REQUEST_AFBC_MAX_LINEAR_WIDTH;
++}
++
++static int v4l2_request_format_allowed(AVCodecContext *avctx, int index)
++{
++    /* La table est une structure anonyme : pas de type a nommer. */
++    if (!v4l2_request_capture_pixelformats[index].afbc)
++        return 1;
++    if (v4l2_request_capture_pixelformats[index].drm_format !=
++        DRM_FORMAT_YUV420_10BIT)
++        return 0;
++
++    return v4l2_request_afbc_needed(avctx);
++}
++
++static int v4l2_request_select_capture_format(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    enum v4l2_buf_type type = ctx->format.type;
++
++#if 1
++    struct v4l2_format format = {
++        .type = type,
++    };
++    struct v4l2_fmtdesc fmtdesc = {
++        .index = 0,
++        .type = type,
++    };
++    uint32_t pixelformat;
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return -1;
++    }
++
++    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(type) ? format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
++
++    /*
++     * The driver's current capture format is the linear one for 10-bit HEVC:
++     * the cedrus media series lists P010 before the HEVC AFBC entries, so
++     * VIDIOC_G_FMT returns P010 even though AS01 is offered (measured on the
++     * H618: P010 for Main10, AS12 for 8-bit). When AFBC is requested, scan the
++     * enumeration first; the driver only lists an AFBC fourcc for a matching
++     * depth and codec, so no other stream changes path.
++     */
++    if (v4l2_request_afbc_needed(avctx)) {
++        struct v4l2_fmtdesc afbc_fmtdesc = {
++            .index = 0,
++            .type = type,
++        };
++
++        while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
++            for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++                /* Une seule decision, partagee avec les boucles de repli : la
++                 * profondeur (10 bits seulement) et la largeur. */
++                if (!v4l2_request_format_allowed(avctx, i))
++                    continue;
++                if (afbc_fmtdesc.pixelformat != v4l2_request_capture_pixelformats[i].pixelformat)
++                    continue;
++
++                av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
++                       av_fourcc2str(afbc_fmtdesc.pixelformat));
++                return v4l2_request_set_format(avctx, type, afbc_fmtdesc.pixelformat, 0);
++            }
++
++            afbc_fmtdesc.index++;
++        }
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (!v4l2_request_format_allowed(avctx, i))
++            continue;
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
++            return v4l2_request_set_format(avctx, type, pixelformat, 0);
++    }
++
++    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
++        for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++            if (!v4l2_request_format_allowed(avctx, i))
++                continue;
++            if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
++                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0);
++        }
++
++        fmtdesc.index++;
++    }
++#else
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        uint32_t pixelformat = v4l2_request_capture_pixelformats[i].pixelformat;
++        if (!v4l2_request_try_format(avctx, type, pixelformat))
++            return v4l2_request_set_format(avctx, type, pixelformat, 0);
++    }
++#endif
++
++    return -1;
++}
++
++static int v4l2_request_probe_video_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret = AVERROR(EINVAL);
++    struct v4l2_capability capability = {0};
++    unsigned int capabilities = 0;
++
++    const char *path = udev_device_get_devnode(device);
++    if (!path) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get video device devnode failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ctx->video_fd = open(path, O_RDWR | O_NONBLOCK, 0);
++    if (ctx->video_fd < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: opening %s failed, %s (%d)\n", __func__, path, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYCAP, &capability);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get video capability failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if (capability.capabilities & V4L2_CAP_DEVICE_CAPS)
++        capabilities = capability.device_caps;
++    else
++        capabilities = capability.capabilities;
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p path=%s capabilities=%u\n", __func__, ctx, path, capabilities);
++
++    if ((capabilities & V4L2_CAP_STREAMING) != V4L2_CAP_STREAMING) {
++        av_log(avctx, AV_LOG_ERROR, "%s: missing required streaming capability\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if ((capabilities & V4L2_CAP_VIDEO_M2M_MPLANE) == V4L2_CAP_VIDEO_M2M_MPLANE) {
++        ctx->output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++        ctx->format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    } else if ((capabilities & V4L2_CAP_VIDEO_M2M) == V4L2_CAP_VIDEO_M2M) {
++        ctx->output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        ctx->format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    } else {
++        av_log(avctx, AV_LOG_ERROR, "%s: missing required mem2mem capability\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_try_format(avctx, ctx->output_type, pixelformat);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: try output format failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_try_framesize(avctx, pixelformat);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: try framesize failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_set_format(avctx, ctx->output_type, pixelformat, buffersize);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: set output format failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_set_controls(ctx, -1, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: set controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_select_capture_format(avctx);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: select capture format failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    return 0;
++
++fail:
++    if (ctx->video_fd >= 0) {
++        close(ctx->video_fd);
++        ctx->video_fd = -1;
++    }
++    return ret;
++}
++
++static int v4l2_request_init_context(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_G_FMT, &ctx->format);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        struct v4l2_pix_format_mplane *fmt = &ctx->format.fmt.pix_mp;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u num_planes=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->plane_fmt[0].bytesperline, fmt->plane_fmt[0].sizeimage, fmt->num_planes);
++    } else {
++        struct v4l2_pix_format *fmt = &ctx->format.fmt.pix;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->bytesperline, fmt->sizeimage);
++    }
++
++    ret = ff_decode_get_hw_frames_ctx(avctx, AV_HWDEVICE_TYPE_DRM);
++    if (ret < 0)
++        goto fail;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->output_type);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: output stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++    ctx->output_streaming = 1;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->format.type);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: capture stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++    ctx->capture_streaming = 1;
++
++    return 0;
++
++fail:
++    ff_v4l2_request_uninit(avctx);
++    return ret;
++}
++
++static int v4l2_request_probe_media_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++    struct media_device_info device_info = {0};
++    struct media_v2_topology topology = {0};
++    struct media_v2_interface *interfaces = NULL;
++    struct udev *udev = udev_device_get_udev(device);
++    struct udev_device *video_device;
++    dev_t devnum;
++
++    const char *path = udev_device_get_devnode(device);
++    if (!path) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media device devnode failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ctx->media_fd = open(path, O_RDWR, 0);
++    if (ctx->media_fd < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: opening %s failed, %s (%d)\n", __func__, path, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_DEVICE_INFO, &device_info);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media device info failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p path=%s driver=%s\n", __func__, ctx, path, device_info.driver);
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_G_TOPOLOGY, &topology);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media topology failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if (topology.num_interfaces <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: media device has no interfaces\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    interfaces = av_mallocz(topology.num_interfaces * sizeof(struct media_v2_interface));
++    if (!interfaces) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating media interface struct failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    topology.ptr_interfaces = (__u64)(uintptr_t)interfaces;
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_G_TOPOLOGY, &topology);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media topology failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = AVERROR(EINVAL);
++    for (int i = 0; i < topology.num_interfaces; i++) {
++        if (interfaces[i].intf_type != MEDIA_INTF_T_V4L_VIDEO)
++            continue;
++
++        devnum = makedev(interfaces[i].devnode.major, interfaces[i].devnode.minor);
++        video_device = udev_device_new_from_devnum(udev, 'c', devnum);
++        if (!video_device) {
++            av_log(avctx, AV_LOG_ERROR, "%s: video_device=%p\n", __func__, video_device);
++            continue;
++        }
++
++        ret = v4l2_request_probe_video_device(video_device, avctx, pixelformat, buffersize, control, count);
++        udev_device_unref(video_device);
++
++        if (!ret) {
++            av_freep(&interfaces);
++            av_log(avctx, AV_LOG_INFO, "Using V4L2 media device %s (%s) for %s\n", path, device_info.driver, av_fourcc2str(pixelformat));
++            return 0;
++        }
++    }
++
++fail:
++    av_freep(&interfaces);
++    if (ctx->media_fd >= 0) {
++        close(ctx->media_fd);
++        ctx->media_fd = -1;
++    }
++    return ret;
++}
++
++int ff_v4l2_request_init(AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret = AVERROR(EINVAL);
++    struct udev *udev;
++    struct udev_enumerate *enumerate;
++    struct udev_list_entry *devices;
++    struct udev_list_entry *entry;
++    struct udev_device *device;
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p hw_device_ctx=%p hw_frames_ctx=%p\n", __func__, ctx, avctx->hw_device_ctx, avctx->hw_frames_ctx);
++
++    ctx->av_class = &v4l2_request_context_class;
++    ctx->media_fd = -1;
++    ctx->video_fd = -1;
++    ctx->failed = 0;
++    ctx->error_logged = 0;
++    ctx->output_streaming = 0;
++    ctx->capture_streaming = 0;
++
++    udev = udev_new();
++    if (!udev) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev context failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    enumerate = udev_enumerate_new(udev);
++    if (!enumerate) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev enumerator failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    udev_enumerate_add_match_subsystem(enumerate, "media");
++    udev_enumerate_scan_devices(enumerate);
++
++    devices = udev_enumerate_get_list_entry(enumerate);
++    udev_list_entry_foreach(entry, devices) {
++        const char *path = udev_list_entry_get_name(entry);
++        if (!path)
++            continue;
++
++        device = udev_device_new_from_syspath(udev, path);
++        if (!device)
++            continue;
++
++        ret = v4l2_request_probe_media_device(device, avctx, pixelformat, buffersize, control, count);
++        udev_device_unref(device);
++
++        if (!ret)
++            break;
++    }
++
++    udev_enumerate_unref(enumerate);
++
++    if (!ret)
++        ret = v4l2_request_init_context(avctx);
++    else
++        av_log(avctx, AV_LOG_INFO, "No V4L2 media device found for %s\n", av_fourcc2str(pixelformat));
++
++fail:
++    udev_unref(udev);
++    return ret;
++}
++
++int ff_v4l2_request_uninit(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: avctx=%p\n", __func__, avctx);
++
++    if (ctx->video_fd >= 0)
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_ERROR);
++
++    if (avctx->hw_frames_ctx) {
++        AVHWFramesContext *hwfc = (AVHWFramesContext*)avctx->hw_frames_ctx->data;
++        av_buffer_pool_flush(hwfc->pool);
++    }
++
++    if (ctx->video_fd >= 0)
++        close(ctx->video_fd);
++
++    if (ctx->media_fd >= 0)
++        close(ctx->media_fd);
++
++    return 0;
++}
++
++static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer *buf, enum v4l2_buf_type type)
++{
++    int ret;
++    struct v4l2_plane planes[1] = {};
++    struct v4l2_create_buffers buffers = {
++        .count = 1,
++        .memory = V4L2_MEMORY_MMAP,
++        .format.type = type,
++    };
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p type=%u\n", __func__, buf, type);
++
++    ret = ioctl(ctx->video_fd, VIDIOC_G_FMT, &buffers.format);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: get format failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++        return ret;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buffers.format.type)) {
++        struct v4l2_pix_format_mplane *fmt = &buffers.format.fmt.pix_mp;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u num_planes=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->plane_fmt[0].bytesperline, fmt->plane_fmt[0].sizeimage, fmt->num_planes);
++    } else {
++        struct v4l2_pix_format *fmt = &buffers.format.fmt.pix;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->bytesperline, fmt->sizeimage);
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: create buffers failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++        return ret;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
++        buf->width = buffers.format.fmt.pix_mp.width;
++        buf->height = buffers.format.fmt.pix_mp.height;
++        buf->size = buffers.format.fmt.pix_mp.plane_fmt[0].sizeimage;
++        buf->buffer.length = 1;
++        buf->buffer.m.planes = planes;
++    } else {
++        buf->width = buffers.format.fmt.pix.width;
++        buf->height = buffers.format.fmt.pix.height;
++        buf->size = buffers.format.fmt.pix.sizeimage;
++    }
++
++    buf->index = buffers.index;
++    buf->capabilities = buffers.capabilities;
++    buf->used = 0;
++
++    buf->buffer.type = type;
++    buf->buffer.memory = V4L2_MEMORY_MMAP;
++    buf->buffer.index = buf->index;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYBUF, &buf->buffer);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: query buffer %d failed, %s (%d)\n", __func__, buf->index, strerror(errno), errno);
++        return ret;
++    }
++
++    buf->buffer.timestamp.tv_usec = buf->index + 1;
++
++    if (V4L2_TYPE_IS_OUTPUT(type)) {
++        uint32_t offset = V4L2_TYPE_IS_MULTIPLANAR(type) ? buf->buffer.m.planes[0].m.mem_offset : buf->buffer.m.offset;
++        void *addr = mmap(NULL, buf->size, PROT_READ | PROT_WRITE, MAP_SHARED, ctx->video_fd, offset);
++        if (addr == MAP_FAILED) {
++            av_log(ctx, AV_LOG_ERROR, "%s: mmap failed, %s (%d)\n", __func__, strerror(errno), errno);
++            return -1;
++        }
++
++        buf->addr = (uint8_t*)addr;
++    } else {
++        struct v4l2_exportbuffer exportbuffer = {
++            .type = type,
++            .index = buf->index,
++            .flags = O_RDONLY,
++        };
++
++        ret = ioctl(ctx->video_fd, VIDIOC_EXPBUF, &exportbuffer);
++        if (ret < 0) {
++            av_log(ctx, AV_LOG_ERROR, "%s: export buffer %d failed, %s (%d)\n", __func__, buf->index, strerror(errno), errno);
++            return ret;
++        }
++
++        buf->fd = exportbuffer.fd;
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
++           buf, buf->index, buf->fd, buf->addr, buf->width, buf->height, buf->size);
++    return 0;
++}
++
++static void v4l2_request_buffer_free(V4L2RequestBuffer *buf)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
++           buf, buf->index, buf->fd, buf->addr, buf->width, buf->height, buf->size);
++
++    if (buf->addr)
++        munmap(buf->addr, buf->size);
++
++    if (buf->fd >= 0)
++        close(buf->fd);
++}
++
++static void v4l2_request_frame_free(void *opaque, uint8_t *data)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)data;
++
++    av_log(NULL, AV_LOG_DEBUG, "%s: opaque=%p data=%p request_fd=%d\n", __func__, opaque, data, req->request_fd);
++
++    if (req->request_fd >= 0)
++        close(req->request_fd);
++
++    v4l2_request_buffer_free(&req->capture);
++    v4l2_request_buffer_free(&req->output);
++
++    av_free(data);
++}
++
++static AVBufferRef *v4l2_request_frame_alloc(void *opaque, size_t size)
++{
++    V4L2RequestContext *ctx = opaque;
++    V4L2RequestDescriptor *req;
++    AVBufferRef *ref;
++    uint8_t *data;
++    int ret;
++
++    data = av_mallocz(size);
++    if (!data)
++        return NULL;
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: size=%zu data=%p\n", __func__, size, data);
++
++    ref = av_buffer_create(data, size, v4l2_request_frame_free, ctx, 0);
++    if (!ref) {
++        av_freep(&data);
++        return NULL;
++    }
++
++    req = (V4L2RequestDescriptor*)data;
++    req->request_fd = -1;
++    req->output.fd = -1;
++    req->capture.fd = -1;
++    req->capture_queued = 0;
++
++    ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
++    if (ret < 0) {
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    ret = v4l2_request_buffer_alloc(ctx, &req->capture, ctx->format.type);
++    if (ret < 0) {
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_REQUEST_ALLOC, &req->request_fd);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: request alloc failed, %s (%d)\n", __func__, strerror(errno), errno);
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: size=%zu data=%p request_fd=%d\n", __func__, size, data, req->request_fd);
++    return ref;
++}
++
++static void v4l2_request_pool_free(void *opaque)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: opaque=%p\n", __func__, opaque);
++}
++
++static void v4l2_request_hwframe_ctx_free(AVHWFramesContext *hwfc)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: hwfc=%p pool=%p\n", __func__, hwfc, hwfc->pool);
++
++    av_buffer_pool_flush(hwfc->pool);
++    av_buffer_pool_uninit(&hwfc->pool);
++}
++
++int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    AVHWFramesContext *hwfc = (AVHWFramesContext*)hw_frames_ctx->data;
++    uint32_t pixelformat;
++
++    hwfc->format = AV_PIX_FMT_DRM_PRIME;
++    hwfc->sw_format = AV_PIX_FMT_NONE;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        hwfc->width = ctx->format.fmt.pix_mp.width;
++        hwfc->height = ctx->format.fmt.pix_mp.height;
++        pixelformat = ctx->format.fmt.pix_mp.pixelformat;
++    } else {
++        hwfc->width = ctx->format.fmt.pix.width;
++        hwfc->height = ctx->format.fmt.pix.height;
++        pixelformat = ctx->format.fmt.pix.pixelformat;
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat) {
++            hwfc->sw_format = v4l2_request_capture_pixelformats[i].sw_format;
++            break;
++        }
++    }
++
++    hwfc->pool = av_buffer_pool_init2(sizeof(V4L2RequestDescriptor), ctx, v4l2_request_frame_alloc, v4l2_request_pool_free);
++    if (!hwfc->pool)
++        return AVERROR(ENOMEM);
++
++    hwfc->free = v4l2_request_hwframe_ctx_free;
++
++    hwfc->initial_pool_size = 1;
++
++    switch (avctx->codec_id) {
++    case AV_CODEC_ID_VP9:
++        hwfc->initial_pool_size += 8;
++        break;
++    case AV_CODEC_ID_VP8:
++        hwfc->initial_pool_size += 3;
++        break;
++    default:
++        hwfc->initial_pool_size += 2;
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: avctx=%p hw_frames_ctx=%p hwfc=%p pool=%p width=%d height=%d initial_pool_size=%d\n", __func__,
++           avctx, hw_frames_ctx, hwfc, hwfc->pool, hwfc->width, hwfc->height, hwfc->initial_pool_size);
++    return 0;
++}
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -699,6 +2151,7 @@ index 0000000..2b2bf75
 +        return ret;
 +
 +    buf->buffer.timestamp = buffer.timestamp;
++    buf->buffer.flags = buffer.flags;
 +    return 0;
 +}
 +
@@ -786,28 +2239,46 @@ index 0000000..2b2bf75
 +    fd_set except_fds;
 +    int ret;
 +
++    if (ctx->failed)
++        return AVERROR_INVALIDDATA;
++
 +    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d\n", __func__,
 +           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice);
 +
 +    ret = v4l2_request_set_controls(ctx, req->request_fd, control, count);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: set controls failed for request %d, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: set controls failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    memset(req->output.addr + req->output.used, 0, AV_INPUT_BUFFER_PADDING_SIZE * 4);
 +
 +    ret = v4l2_request_queue_buffer(ctx, req->request_fd, &req->output, last_slice ? 0 : V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: queue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: queue output buffer %d failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->output.index, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    if (first_slice) {
 +        ret = v4l2_request_queue_buffer(ctx, -1, &req->capture, 0);
 +        if (ret < 0) {
-+            av_log(avctx, AV_LOG_ERROR, "%s: queue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
-+            return -1;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR, "%s: queue capture buffer %d failed for request %d, %s (%d); failing decode\n",
++                       __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            return AVERROR_INVALIDDATA;
 +        }
 +    }
 +
@@ -816,7 +2287,11 @@ index 0000000..2b2bf75
 +    // 4. queue request and wait
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: queue request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: queue request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    }
 +
@@ -825,34 +2300,71 @@ index 0000000..2b2bf75
 +
 +    ret = select(req->request_fd + 1, NULL, NULL, &except_fds, &tv);
 +    if (ret == 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: request %d timeout\n", __func__, req->request_fd);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: request %d timeout; failing decode\n", __func__, req->request_fd);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    } else if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: select request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: select request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
 +        goto fail;
 +    }
 +
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->output.index, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        goto fail;
 +    }
 +
 +    if (last_slice) {
 +        ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
 +        if (ret < 0) {
-+            av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
-+            return -1;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d); failing decode\n",
++                       __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++                ctx->error_logged = 1;
++            }
++            goto fail;
 +        }
 +    }
 +
-+    // TODO: check errors
-+    // buffer.flags & V4L2_BUF_FLAG_ERROR
++    /*
++     * A VB2_BUF_STATE_ERROR completion sets V4L2_BUF_FLAG_ERROR on the
++     * dequeued buffer. Drop this frame instead of handing it to the
++     * decoder: meson-amvdec returns an incomplete picture this way and then
++     * aborts the session, which makes the next ioctl fail with -EPERM.
++     */
++    if ((req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ||
++        (last_slice && (req->capture.buffer.flags & V4L2_BUF_FLAG_ERROR))) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
++                   __func__, (req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ? "output" : "capture");
++            ctx->error_logged = 1;
++        }
++        /* Keep the request reusable if the driver did not abort the session. */
++        ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++        if (ret < 0)
++            ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
++    }
 +
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
-+        return -1;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(errno), errno);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
 +    }
 +
 +    if (last_slice)
@@ -861,19 +2373,29 @@ index 0000000..2b2bf75
 +    return 0;
 +
 +fail:
++    ctx->failed = 1;
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n", __func__, req->output.index, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: dequeue output buffer %d failed for request %d, %s (%d)\n",
++               __func__, req->output.index, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
 +    ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n", __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: dequeue capture buffer %d failed for request %d, %s (%d)\n",
++               __func__, req->capture.index, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
-+    if (ret < 0)
-+        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n", __func__, req->request_fd, strerror(errno), errno);
++    if (ret < 0 && !ctx->error_logged) {
++        av_log(avctx, AV_LOG_ERROR, "%s: reinit request %d failed, %s (%d)\n",
++               __func__, req->request_fd, strerror(errno), errno);
++        ctx->error_logged = 1;
++    }
 +
-+    return -1;
++    return AVERROR_INVALIDDATA;
 +}
 +
 +int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
@@ -1684,10 +3206,10 @@ index 0000000..2b2bf75
 +}
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
 new file mode 100644
-index 0000000..c89600f
+index 0000000..851f598
 --- /dev/null
 +++ b/libavcodec/v4l2_request.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,87 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1721,6 +3243,14 @@ index 0000000..c89600f
 +    enum v4l2_buf_type output_type;
 +    struct v4l2_format format;
 +    int timestamp;
++    /*
++     * Set when a V4L2 ioctl fails after the driver aborted the session
++     * (vb2 marks the queues errored and further ioctls return -EPERM).
++     * Further decodes then fail fast with AVERROR_INVALIDDATA without
++     * issuing ioctls in a loop. error_logged limits the single error log.
++     */
++    int failed;
++    int error_logged;
 +} V4L2RequestContext;
 +
 +typedef struct V4L2RequestBuffer {
