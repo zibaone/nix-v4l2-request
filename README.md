@@ -84,6 +84,9 @@ Le correctif est réparti aux deux étages :
   `ctx->capture_streaming` sont suivis séparément (positionnés après leur
   STREAMON respectif, effacés après leur STREAMOFF) pour ne pas refaire
   STREAMOFF sur une file déjà arrêtée, ce que vb2 refuse par `-EINVAL` ;
+  les échecs de `VIDIOC_G_FMT`/`VIDIOC_STREAMON` dans l'initialisation
+  conservent leur `errno` (`AVERROR(err)`) au lieu d'être masqués en
+  `EINVAL` ;
   `select()` est réessayé sur `EINTR` avec le temps restant ; un format DRM
   inconnu renvoie `AVERROR_INVALIDDATA` et non `-1`. Un `failed` terminal ne
   garantit pas la libération immédiate des ressources si un timeout ou un
@@ -102,7 +105,7 @@ consommation CPU anormale.
 Le gate synthétique `checks.<system>.v4l2-errors`
 (`pkgs/ffmpeg-v4l2request/tests/test-v4l2-request-errors.py`) extrait les
 fonctions concernées du `v4l2_request.c` patché, remplace `ioctl`/`select`/
-`close` par des mocks et injecte les transitions T0 à T20 : slices
+`close` par des mocks et injecte les transitions T0 à T21 : slices
 multiples avec `capture_queued` persistant, échecs QBUF OUTPUT/CAPTURE,
 REQUEST_QUEUE, REINIT (avant et après `V4L2_BUF_FLAG_ERROR`), DQBUF
 OUTPUT/CAPTURE, timeout (aucun REINIT/DQBUF/STREAMOFF prématuré, démontage à
@@ -111,9 +114,11 @@ non final, STREAMOFF OUTPUT/CAPTURE partiellement puis totalement en échec
 avec état des deux files conservé entre les tentatives (un STREAMOFF sur une
 file déjà arrêtée renvoie `EINVAL` comme vb2) et nouvel essai à la fermeture
 sur la seule file restante, réutilisation incohérente d'un descripteur,
-fermeture puis nouveau contexte, et échec du STREAMON CAPTURE après un STREAMON
-OUTPUT réussi (le nettoyage n'arrête que la file OUTPUT). Il passe sur FFmpeg
-6.1.6 et sur le patch LibreELEC 6.0.1 (même harnais).
+fermeture puis nouveau contexte, échec du STREAMON CAPTURE après un STREAMON
+OUTPUT réussi (le nettoyage n'arrête que la file OUTPUT) et propagation de
+`EPERM` depuis `VIDIOC_STREAMON` ou `VIDIOC_G_FMT` dans
+`v4l2_request_init_context()`. Il passe sur FFmpeg 6.1.6 et sur le patch
+LibreELEC 6.0.1 (même harnais).
 
 Mesuré après le correctif : sur Orange Pi Zero 3 (sunxi64, `cedrus`, même
 paquet), `288410` (H.264) et `56655` (HEVC) ouvrent
@@ -239,8 +244,8 @@ plus qu'un cache pour une architecture abandonnée.
 | `nix build .#packages.aarch64-linux.kodi-kiosk` | construit en CI (variante consommée par l'image) |
 | gate `hwconfig` (h264 + hevc) sur aarch64 | passe : `pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm` |
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
-| gate synthétique `v4l2-errors` (T0–T20) | passe sur x86_64 ; intégré à `nix flake check` |
-| `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50666376727` vert (1 h 16 min 38 s) sur `4de68d8` ; run `50674847877` déclenché sur `61cd84a` (états streaming par file) |
+| gate synthétique `v4l2-errors` (T0–T21) | passe sur x86_64 ; intégré à `nix flake check` |
+| `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50666376727` vert (1 h 16 min 38 s) sur `4de68d8` ; révision `57cd8a1` (états streaming par file + propagation errno) : run CI déclenché |
 | **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte sur la révision précédente, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
 | **affichage Kodi VP9** | image avec le patch 0006 ; `wa` 30-44 % → patch retiré ; fencing noyau spécifié |

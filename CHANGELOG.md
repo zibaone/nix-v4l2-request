@@ -39,7 +39,9 @@ N5 restent incomplets.
   `VIDIOC_STREAMOFF` libère les files encore actives quand `REINIT` ne peut
   pas déqueuer un CAPTURE mis en queue indépendamment de la requête ; les
   états `output_streaming` et `capture_streaming` sont suivis séparément pour
-  ne pas refaire STREAMOFF sur une file déjà arrêtée (vb2 renvoie `EINVAL`).
+  ne pas refaire STREAMOFF sur une file déjà arrêtée (vb2 renvoie `EINVAL`) ;
+  les échecs d'initialisation `VIDIOC_G_FMT`/`VIDIOC_STREAMON` conservent
+  leur `errno` (`AVERROR(err)`) au lieu d'être convertis en `EINVAL`.
   `select()` est réessayé sur EINTR, et `v4l2_request_set_drm_descriptor()`
   renvoie `AVERROR_INVALIDDATA` pour un format inconnu. Côté Kodi, le patch `0006`
   réserve `false` à
