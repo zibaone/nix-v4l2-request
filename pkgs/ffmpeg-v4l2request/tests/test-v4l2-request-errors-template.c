@@ -23,6 +23,13 @@ typedef struct AVCodecInternal { void *hwaccel_priv_data; } AVCodecInternal;
 typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; } AVCodecContext;
 typedef struct AVFrame { uint8_t *data[8]; } AVFrame;
 
+enum AVHWDeviceType { AV_HWDEVICE_TYPE_DRM = 0 };
+static int ff_decode_get_hw_frames_ctx(AVCodecContext *avctx, enum AVHWDeviceType type)
+{
+    (void)avctx; (void)type;
+    return 0;
+}
+
 typedef struct AVDRMPlaneDescriptor {
     int object_index;
     ptrdiff_t offset;
@@ -100,7 +107,8 @@ typedef struct V4L2RequestContext {
     enum v4l2_buf_type output_type;
     struct v4l2_format format;
     int timestamp;
-    int streaming;
+    int output_streaming;
+    int capture_streaming;
     int failed;
     int error_logged;
 } V4L2RequestContext;
@@ -151,6 +159,8 @@ static int fail_dqbuf_output;
 static int fail_dqbuf_capture;
 static int fail_reinit;
 static int fail_set_controls;
+static int fail_streamon_output;
+static int fail_streamon_capture;
 static int fail_streamoff_output;
 static int fail_streamoff_capture;
 static uint32_t dqbuf_output_flags;
@@ -163,8 +173,12 @@ static int cnt_reinit;
 static int cnt_select;
 static int cnt_dqbuf_output;
 static int cnt_dqbuf_capture;
+static int cnt_streamon_output;
+static int cnt_streamon_capture;
 static int cnt_streamoff_output;
 static int cnt_streamoff_capture;
+static int dev_output_streaming;
+static int dev_capture_streaming;
 static int cnt_close;
 static int last_qbuf_capture_request_fd = -999;
 
@@ -174,10 +188,12 @@ static void reset_mock(void)
     fail_select_timeout = inject_eintr = 0;
     fail_dqbuf_output = fail_dqbuf_capture = fail_reinit = 0;
     fail_set_controls = 0;
+    fail_streamon_output = fail_streamon_capture = 0;
     fail_streamoff_output = fail_streamoff_capture = 0;
     dqbuf_output_flags = dqbuf_capture_flags = 0;
     cnt_qbuf_output = cnt_qbuf_capture = cnt_request_queue = cnt_reinit = 0;
     cnt_select = cnt_dqbuf_output = cnt_dqbuf_capture = 0;
+    cnt_streamon_output = cnt_streamon_capture = 0;
     cnt_streamoff_output = cnt_streamoff_capture = cnt_close = 0;
     last_qbuf_capture_request_fd = -999;
     last_error_log[0] = '\0';
@@ -260,22 +276,45 @@ static int mock_ioctl(int fd, unsigned long request, ...)
             return -1;
         }
         return 0;
+    case VIDIOC_STREAMON: {
+        enum v4l2_buf_type *type = va_arg(ap, enum v4l2_buf_type *);
+        int output = type && is_output_type(*type);
+        va_end(ap);
+        if (output) {
+            cnt_streamon_output++;
+            if (fail_streamon_output) {
+                errno = EPERM;
+                return -1;
+            }
+            dev_output_streaming = 1;
+        } else {
+            cnt_streamon_capture++;
+            if (fail_streamon_capture) {
+                errno = EPERM;
+                return -1;
+            }
+            dev_capture_streaming = 1;
+        }
+        return 0;
+    }
     case VIDIOC_STREAMOFF: {
         enum v4l2_buf_type *type = va_arg(ap, enum v4l2_buf_type *);
         int output = type && is_output_type(*type);
         va_end(ap);
         if (output) {
             cnt_streamoff_output++;
-            if (fail_streamoff_output) {
-                errno = EPERM;
+            if (!dev_output_streaming || fail_streamoff_output) {
+                errno = dev_output_streaming ? EPERM : EINVAL;
                 return -1;
             }
+            dev_output_streaming = 0;
         } else {
             cnt_streamoff_capture++;
-            if (fail_streamoff_capture) {
-                errno = EPERM;
+            if (!dev_capture_streaming || fail_streamoff_capture) {
+                errno = dev_capture_streaming ? EPERM : EINVAL;
                 return -1;
             }
+            dev_capture_streaming = 0;
         }
         return 0;
     }
@@ -332,7 +371,10 @@ static void fixture_init(Fixture *f)
     f->ctx.video_fd = 10;
     f->ctx.media_fd = 11;
     f->ctx.output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
-    f->ctx.streaming = 1;
+    f->ctx.output_streaming = 1;
+    f->ctx.capture_streaming = 1;
+    dev_output_streaming = 1;
+    dev_capture_streaming = 1;
     f->ctx.format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     f->ctx.format.fmt.pix.width = 64;
     f->ctx.format.fmt.pix.height = 64;
@@ -356,6 +398,12 @@ static void fixture_init(Fixture *f)
     f->req.capture.buffer.memory = V4L2_MEMORY_MMAP;
     f->req.capture_queued = 0;
     f->frame.data[0] = (uint8_t *)&f->req;
+}
+
+static int both_streaming(const Fixture *f, int expected)
+{
+    return f->ctx.output_streaming == expected &&
+           f->ctx.capture_streaming == expected;
 }
 
 static int call_decode(Fixture *f, int first, int last)
@@ -403,7 +451,7 @@ static void test_t0_multislice(Fixture *f)
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
           "last cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
     CHECK(f->req.capture_queued == 0, "capture_queued=%d after last slice", f->req.capture_queued);
-    CHECK(f->ctx.failed == 0 && f->ctx.streaming == 1, "ctx failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+    CHECK(f->ctx.failed == 0 && both_streaming(f, 1), "ctx failed=%d streaming=%d/%d", f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t1_qbuf_output_fail(Fixture *f)
@@ -416,8 +464,8 @@ static void test_t1_qbuf_output_fail(Fixture *f)
     CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t2_qbuf_capture_fail(Fixture *f)
@@ -430,8 +478,8 @@ static void test_t2_qbuf_capture_fail(Fixture *f)
     CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "ghost capture state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "ghost capture state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t3_request_queue_fail(Fixture *f)
@@ -445,8 +493,8 @@ static void test_t3_request_queue_fail(Fixture *f)
     CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "unexpected dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t4_dqbuf_output_fail_last(Fixture *f)
@@ -462,8 +510,8 @@ static void test_t4_dqbuf_output_fail_last(Fixture *f)
     CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "capture not recovered (dq out=%d cap=%d)", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t5_dqbuf_capture_fail(Fixture *f)
@@ -477,8 +525,8 @@ static void test_t5_dqbuf_capture_fail(Fixture *f)
     CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "double DQBUF (out=%d cap=%d)", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t6_timeout_and_close(Fixture *f)
@@ -495,13 +543,13 @@ static void test_t6_timeout_and_close(Fixture *f)
     CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
           "premature STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
     CHECK(f->req.capture_queued == 1, "driver-owned capture state lost (%d)", f->req.capture_queued);
-    CHECK(f->ctx.failed == 1 && f->ctx.streaming == 1, "failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+    CHECK(f->ctx.failed == 1 && both_streaming(f, 1), "failed=%d streaming=%d/%d", f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     reset_mock();
     CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "close STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
     CHECK(cnt_close == 2, "close count=%d", cnt_close);
-    CHECK(f->ctx.streaming == 0, "streaming=%d after close", f->ctx.streaming);
+    CHECK(both_streaming(f, 0), "streaming=%d/%d after close", f->ctx.output_streaming, f->ctx.capture_streaming);
 }
 
 static void test_t7_intermediate_error(Fixture *f)
@@ -516,8 +564,8 @@ static void test_t7_intermediate_error(Fixture *f)
     CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     reset_mock();
     CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "terminal context did not fast-fail");
     CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0 && cnt_dqbuf_output == 0 &&
@@ -532,7 +580,7 @@ static void test_t8_close_after_stopped_error(Fixture *f)
     fixture_init(f); reset_mock();
     fail_qbuf_output = 1;
     CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
-    CHECK(f->ctx.streaming == 0, "streaming=%d", f->ctx.streaming);
+    CHECK(both_streaming(f, 0), "streaming=%d/%d", f->ctx.output_streaming, f->ctx.capture_streaming);
     reset_mock();
     CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
     CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
@@ -548,16 +596,16 @@ static void test_t9_close_and_new_session(Fixture *f)
     fixture_init(f); reset_mock();
     fail_qbuf_output = 1;
     CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "old context error path failed");
-    CHECK(f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "old ctx failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+    CHECK(f->ctx.failed == 1 && both_streaming(f, 0),
+          "old ctx failed=%d streaming=%d/%d", f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     reset_mock();
     CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "old context uninit failed");
     CHECK(cnt_close == 2, "old context close count=%d", cnt_close);
 
     fixture_init(&fresh); reset_mock();
-    CHECK(fresh.ctx.failed == 0 && fresh.ctx.error_logged == 0 && fresh.ctx.streaming == 1,
-          "fresh ctx failed=%d logged=%d streaming=%d",
-          fresh.ctx.failed, fresh.ctx.error_logged, fresh.ctx.streaming);
+    CHECK(fresh.ctx.failed == 0 && fresh.ctx.error_logged == 0 && both_streaming(&fresh, 1),
+          "fresh ctx failed=%d logged=%d streaming=%d/%d",
+          fresh.ctx.failed, fresh.ctx.error_logged, fresh.ctx.output_streaming, fresh.ctx.capture_streaming);
     CHECK(fresh.req.capture_queued == 0,
           "fresh descriptor capture_queued=%d", fresh.req.capture_queued);
     CHECK(call_decode(&fresh, 1, 0) == 0, "fresh first slice failed");
@@ -587,8 +635,8 @@ static void test_t10_inconsistent_reuse(Fixture *f)
           cnt_qbuf_output, cnt_qbuf_capture, cnt_dqbuf_output, cnt_dqbuf_capture, cnt_reinit);
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "streamoff %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     CHECK(strstr(last_error_log, "phase=capture_state") != NULL, "log: %s", last_error_log);
 }
 
@@ -617,8 +665,8 @@ static void test_t12_buffer_error_nonfinal(Fixture *f)
     CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "streamoff %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d", f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     CHECK(strstr(last_error_log, "phase=buffer_error") != NULL, "log: %s", last_error_log);
 }
 
@@ -660,9 +708,9 @@ static void test_t15_reinit_fail_completed(Fixture *f)
           cnt_qbuf_output, cnt_qbuf_capture, cnt_dqbuf_output, cnt_dqbuf_capture, cnt_reinit);
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup streamoff=%d/%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d",
-          f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d",
+          f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     CHECK(strstr(last_error_log, "phase=request_reinit") != NULL, "log: %s", last_error_log);
 }
 
@@ -678,59 +726,75 @@ static void test_t16_reinit_fail_buffer_error(Fixture *f)
     CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "cleanup reinit=%d streamoff=%d/%d",
           cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
-          "state cap=%d failed=%d streaming=%d",
-          f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && both_streaming(f, 0),
+          "state cap=%d failed=%d streaming=%d/%d",
+          f->req.capture_queued, f->ctx.failed, f->ctx.output_streaming, f->ctx.capture_streaming);
     CHECK(strstr(last_error_log, "buffer_error") != NULL &&
           strstr(last_error_log, "request_reinit") != NULL, "log: %s", last_error_log);
 }
 
-static void test_t17_streamoff_output_fail_retry(Fixture *f)
+static void test_t17_output_stops_capture_fails_retry(Fixture *f)
 {
-    cur_test = "T17 STREAMOFF OUTPUT fails, CAPTURE succeeds";
-    fixture_init(f); reset_mock();
-    fail_qbuf_output = 1;
-    fail_streamoff_output = 1;
-    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
-    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
-          "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->ctx.streaming == 1, "streaming=%d after partial STREAMOFF", f->ctx.streaming);
-    CHECK(f->ctx.failed == 1 && f->req.capture_queued == 0,
-          "state cap=%d failed=%d", f->req.capture_queued, f->ctx.failed);
-    reset_mock();
-    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
-    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
-          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->ctx.streaming == 0, "streaming=%d after retry", f->ctx.streaming);
-    CHECK(cnt_close == 2, "close count=%d", cnt_close);
-}
-
-static void test_t18_streamoff_capture_fail_retry(Fixture *f)
-{
-    cur_test = "T18 STREAMOFF CAPTURE fails, OUTPUT succeeds";
+    cur_test = "T17 STREAMOFF OUTPUT succeeds, CAPTURE fails, then retry";
     fixture_init(f); reset_mock();
     fail_request_queue = 1;
     fail_streamoff_capture = 1;
     CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
-    CHECK(cnt_qbuf_capture == 1 && cnt_reinit == 1 &&
-          cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
-          "cleanup qbufcap=%d reinit=%d stop=%d/%d",
-          cnt_qbuf_capture, cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->ctx.streaming == 1, "streaming=%d after partial STREAMOFF", f->ctx.streaming);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 1,
+          "partial state out=%d cap=%d", f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 1,
+          "device state out=%d cap=%d", dev_output_streaming, dev_capture_streaming);
     CHECK(f->ctx.failed == 1 && f->req.capture_queued == 1,
-          "pending CAPTURE state lost (cap=%d failed=%d)",
+          "state capq=%d failed=%d", f->req.capture_queued, f->ctx.failed);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 1,
+          "close retried wrong queues out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
+          "state after close out=%d cap=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 0,
+          "device state after close out=%d cap=%d",
+          dev_output_streaming, dev_capture_streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
+static void test_t18_capture_stops_output_fails_retry(Fixture *f)
+{
+    cur_test = "T18 STREAMOFF CAPTURE succeeds, OUTPUT fails, then retry";
+    fixture_init(f); reset_mock();
+    fail_request_queue = 1;
+    fail_streamoff_output = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 1 && f->ctx.capture_streaming == 0,
+          "partial state out=%d cap=%d", f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 1 && dev_capture_streaming == 0,
+          "device state out=%d cap=%d", dev_output_streaming, dev_capture_streaming);
+    CHECK(f->ctx.failed == 1 && f->req.capture_queued == 0,
+          "capture state not cleared (capq=%d failed=%d)",
           f->req.capture_queued, f->ctx.failed);
     reset_mock();
     CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
-    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
-          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->ctx.streaming == 0, "streaming=%d after retry", f->ctx.streaming);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 0,
+          "close retried wrong queues out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
+          "state after close out=%d cap=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 0,
+          "device state after close out=%d cap=%d",
+          dev_output_streaming, dev_capture_streaming);
     CHECK(cnt_close == 2, "close count=%d", cnt_close);
 }
 
 static void test_t19_close_streamoff_still_failing(Fixture *f)
 {
-    cur_test = "T19 close with STREAMOFF still failing";
+    cur_test = "T19 both STREAMOFF fail, close closes descriptors";
     fixture_init(f); reset_mock();
     fail_qbuf_output = 1;
     fail_streamoff_output = 1;
@@ -738,23 +802,56 @@ static void test_t19_close_streamoff_still_failing(Fixture *f)
     CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
           "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
-    CHECK(f->ctx.streaming == 1 && f->ctx.failed == 1,
-          "state streaming=%d failed=%d", f->ctx.streaming, f->ctx.failed);
+    CHECK(f->ctx.output_streaming == 1 && f->ctx.capture_streaming == 1 &&
+          f->ctx.failed == 1,
+          "state out=%d cap=%d failed=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming, f->ctx.failed);
+    CHECK(dev_output_streaming == 1 && dev_capture_streaming == 1,
+          "device state out=%d cap=%d", dev_output_streaming, dev_capture_streaming);
     reset_mock();
     fail_streamoff_output = 1;
     fail_streamoff_capture = 1;
     CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
-          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+          "close retry STREAMOFF out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
     CHECK(cnt_close == 2, "descriptors not closed (%d)", cnt_close);
-    CHECK(f->ctx.streaming == 1, "streaming=%d after failed close stop", f->ctx.streaming);
-    CHECK(f->ctx.failed == 1, "failed=%d after close", f->ctx.failed);
+    CHECK(f->ctx.output_streaming == 1 && f->ctx.capture_streaming == 1 &&
+          f->ctx.failed == 1,
+          "state after close out=%d cap=%d failed=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming, f->ctx.failed);
     reset_mock();
     CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "failed context reused after close");
     CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0 && cnt_dqbuf_output == 0 &&
           cnt_dqbuf_capture == 0 && cnt_reinit == 0 && cnt_request_queue == 0 &&
           cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
           "ioctl after failed close");
+}
+
+static void test_t20_init_capture_streamon_fail(Fixture *f)
+{
+    cur_test = "T20 OUTPUT STREAMON succeeds, CAPTURE STREAMON fails";
+    fixture_init(f); reset_mock();
+    dev_output_streaming = 0;
+    dev_capture_streaming = 0;
+    f->ctx.output_streaming = 0;
+    f->ctx.capture_streaming = 0;
+    fail_streamon_capture = 1;
+    CHECK(v4l2_request_init_context(&f->avctx) == AVERROR(EINVAL),
+          "init_context did not fail with EINVAL");
+    CHECK(cnt_streamon_output == 1 && cnt_streamon_capture == 1,
+          "streamon attempts out=%d cap=%d",
+          cnt_streamon_output, cnt_streamon_capture);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 0,
+          "cleanup STREAMOFF out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
+          "ctx state out=%d cap=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 0,
+          "device state out=%d cap=%d",
+          dev_output_streaming, dev_capture_streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
 }
 
 int main(void)
@@ -778,14 +875,15 @@ int main(void)
     test_t14_eintr_retry(&f);
     test_t15_reinit_fail_completed(&f);
     test_t16_reinit_fail_buffer_error(&f);
-    test_t17_streamoff_output_fail_retry(&f);
-    test_t18_streamoff_capture_fail_retry(&f);
+    test_t17_output_stops_capture_fails_retry(&f);
+    test_t18_capture_stops_output_fails_retry(&f);
     test_t19_close_streamoff_still_failing(&f);
+    test_t20_init_capture_streamon_fail(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T19 synthetic error-state tests passed\n");
+    printf("OK: T0-T20 synthetic error-state tests passed\n");
     return 0;
 }

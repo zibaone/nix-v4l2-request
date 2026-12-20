@@ -57,8 +57,11 @@ libavcodec/v4l2_request.{c,h} :
     en cours chez le pilote, et réinitialise la requête seulement quand son
     état le permet. Une requête jamais soumise est réinitialisée par REINIT,
     mais CAPTURE est mis en queue indépendamment (`request_fd == -1`) et
-    REINIT ne le libère pas : `v4l2_request_stop_streaming()` émet STREAMOFF
-    sur les deux queues et `ctx->streaming` suit STREAMON/STREAMOFF ;
+    REINIT ne le libère pas : `v4l2_request_stop_streaming()` n'arrête que les
+    files encore actives ; `ctx->output_streaming` et `ctx->capture_streaming`
+    sont suivis séparément (positionnés après leur STREAMON respectif, effacés
+    après leur STREAMOFF) pour ne jamais refaire STREAMOFF sur une file déjà
+    arrêtée (vb2 renvoie -EINVAL) ;
   - `select()` est réessayé sur EINTR avec le temps restant ;
   - `v4l2_request_set_drm_descriptor()` renvoie AVERROR_INVALIDDATA (et non
     -1) pour un format de capture inconnu.
@@ -468,10 +471,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..5020cbc
+index 0000000..08f8cf2
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1312 @@
+@@ -0,0 +1,1321 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -669,32 +672,39 @@ index 0000000..5020cbc
 +    int ret = 0;
 +    int err;
 +
-+    if (!ctx->streaming || ctx->video_fd < 0)
++    if (ctx->video_fd < 0)
 +        return 0;
 +
 +    /*
-+     * VIDIOC_STREAMOFF drops all buffers queued on both queues, including a
-+     * CAPTURE buffer queued independently of a media request (request_fd
++     * VIDIOC_STREAMOFF drops all buffers queued on the target queue, including
++     * a CAPTURE buffer queued independently of a media request (request_fd
 +     * == -1). MEDIA_REQUEST_IOC_REINIT only affects buffers attached to the
-+     * request object, so it cannot release that CAPTURE buffer.
++     * request object, so it cannot release that CAPTURE buffer. Only stop a
++     * queue that is still streaming: videobuf2 rejects STREAMOFF on a stopped
++     * queue with -EINVAL.
 +     */
-+    err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
-+    if (err < 0) {
-+        av_log(avctx, log_level, "%s: output stream off failed, %s (%d)\n",
-+               __func__, strerror(errno), errno);
-+        ret = AVERROR(errno);
-+    }
-+
-+    err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
-+    if (err < 0) {
-+        av_log(avctx, log_level, "%s: capture stream off failed, %s (%d)\n",
-+               __func__, strerror(errno), errno);
-+        if (!ret)
++    if (ctx->output_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
++        if (!err) {
++            ctx->output_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: output stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
 +            ret = AVERROR(errno);
++        }
 +    }
 +
-+    if (!ret)
-+        ctx->streaming = 0;
++    if (ctx->capture_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
++        if (!err) {
++            ctx->capture_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: capture stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
++            if (!ret)
++                ret = AVERROR(errno);
++        }
++    }
 +
 +    return ret;
 +}
@@ -820,7 +830,8 @@ index 0000000..5020cbc
 +            ctx->error_logged = 1;
 +        }
 +        ctx->failed = 1;
-+        if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
 +            req->capture_queued = 0;
 +        return AVERROR_INVALIDDATA;
 +    }
@@ -938,7 +949,8 @@ index 0000000..5020cbc
 +                ctx->error_logged = 1;
 +            }
 +            ctx->failed = 1;
-+            if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++            if (!ctx->capture_streaming)
 +                req->capture_queued = 0;
 +            return AVERROR_INVALIDDATA;
 +        }
@@ -973,7 +985,8 @@ index 0000000..5020cbc
 +            ctx->error_logged = 1;
 +        }
 +        ctx->failed = 1;
-+        if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
 +            req->capture_queued = 0;
 +        return AVERROR_INVALIDDATA;
 +    }
@@ -1016,7 +1029,7 @@ index 0000000..5020cbc
 +         * The request was never submitted. REINIT releases controls and
 +         * OUTPUT attached to the request object; it does not dequeue a
 +         * CAPTURE buffer queued independently with request_fd == -1 (for
-+         * example by an earlier slice). STREAMOFF below releases both queues.
++         * example by an earlier slice). STREAMOFF below releases any queue still active.
 +         */
 +        if (req->request_fd >= 0) {
 +            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
@@ -1062,7 +1075,8 @@ index 0000000..5020cbc
 +     * a request_fd or held across slices) and make the terminal state
 +     * effective now instead of only at decoder close.
 +     */
-+    if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++    v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++    if (!ctx->capture_streaming)
 +        req->capture_queued = 0;
 +
 +    return AVERROR_INVALIDDATA;
@@ -1353,11 +1367,7 @@ index 0000000..5020cbc
 +        ret = AVERROR(EINVAL);
 +        goto fail;
 +    }
-+    /*
-+     * From here on ff_v4l2_request_uninit() must stop the queues, even if
-+     * the capture STREAMON below fails.
-+     */
-+    ctx->streaming = 1;
++    ctx->output_streaming = 1;
 +
 +    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->format.type);
 +    if (ret < 0) {
@@ -1365,6 +1375,7 @@ index 0000000..5020cbc
 +        ret = AVERROR(EINVAL);
 +        goto fail;
 +    }
++    ctx->capture_streaming = 1;
 +
 +    return 0;
 +
@@ -1483,7 +1494,8 @@ index 0000000..5020cbc
 +    ctx->video_fd = -1;
 +    ctx->failed = 0;
 +    ctx->error_logged = 0;
-+    ctx->streaming = 0;
++    ctx->output_streaming = 0;
++    ctx->capture_streaming = 0;
 +
 +    udev = udev_new();
 +    if (!udev) {
@@ -1786,10 +1798,10 @@ index 0000000..5020cbc
 +}
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
 new file mode 100644
-index 0000000..062276d
+index 0000000..85be374
 --- /dev/null
 +++ b/libavcodec/v4l2_request.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,102 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1824,11 +1836,12 @@ index 0000000..062276d
 +    struct v4l2_format format;
 +    int timestamp;
 +    /*
-+     * Set after OUTPUT STREAMON succeeds (so a failed CAPTURE STREAMON is
-+     * still cleaned up) and cleared only when both STREAMOFF ioctls succeed.
-+     * Used to release CAPTURE queued outside the request (request_fd == -1).
++     * Per-queue STREAMON/STREAMOFF state: set after each STREAMON succeeds
++     * and cleared after its STREAMOFF succeeds. Separate states avoid
++     * retrying STREAMOFF on an already stopped queue (VB2 returns -EINVAL).
 +     */
-+    int streaming;
++    int output_streaming;
++    int capture_streaming;
 +    /*
 +     * Set when a V4L2 ioctl fails or the request cannot be cleaned up.
 +     * The context is terminal for its lifetime: an FFmpeg flush does not

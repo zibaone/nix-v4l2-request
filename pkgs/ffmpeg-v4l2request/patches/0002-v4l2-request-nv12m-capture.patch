@@ -1,5 +1,5 @@
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
-index 5020cbc..5e960d0 100644
+index 08f8cf2..9bd5017 100644
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
 @@ -145,7 +145,7 @@ int ff_v4l2_request_query_control_default_value(AVCodecContext *avctx, uint32_t
@@ -45,7 +45,7 @@ index 5020cbc..5e960d0 100644
          buffer.m.planes = planes;
      }
  
-@@ -232,6 +237,12 @@ static const struct {
+@@ -239,6 +244,12 @@ static const struct {
      uint64_t format_modifier;
  } v4l2_request_capture_pixelformats[] = {
      { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
@@ -58,7 +58,7 @@ index 5020cbc..5e960d0 100644
      { V4L2_PIX_FMT_SUNXI_TILED_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED },
  #if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
      { V4L2_PIX_FMT_NV15, AV_PIX_FMT_NONE, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR },
-@@ -269,12 +280,13 @@ static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestCon
+@@ -276,12 +287,13 @@ static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestCon
      AVDRMFrameDescriptor *desc = &req->drm;
      AVDRMLayerDescriptor *layer = &desc->layers[0];
      uint32_t pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.pixelformat : format->fmt.pix.pixelformat;
@@ -73,7 +73,7 @@ index 5020cbc..5e960d0 100644
              break;
          }
      }
-@@ -289,9 +301,41 @@ static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestCon
+@@ -296,9 +308,41 @@ static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestCon
          return AVERROR_INVALIDDATA;
      }
  
@@ -115,7 +115,7 @@ index 5020cbc..5e960d0 100644
  
      desc->nb_layers = 1;
      layer->nb_planes = 1;
-@@ -692,7 +736,12 @@ static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type typ
+@@ -703,7 +747,12 @@ static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type typ
          format.fmt.pix_mp.height = avctx->coded_height;
          format.fmt.pix_mp.pixelformat = pixelformat;
          format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
@@ -129,7 +129,7 @@ index 5020cbc..5e960d0 100644
      } else {
          format.fmt.pix.width = avctx->coded_width;
          format.fmt.pix.height = avctx->coded_height;
-@@ -1083,7 +1132,7 @@ int ff_v4l2_request_uninit(AVCodecContext *avctx)
+@@ -1092,7 +1141,7 @@ int ff_v4l2_request_uninit(AVCodecContext *avctx)
  static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer *buf, enum v4l2_buf_type type)
  {
      int ret;
@@ -138,7 +138,7 @@ index 5020cbc..5e960d0 100644
      struct v4l2_create_buffers buffers = {
          .count = 1,
          .memory = V4L2_MEMORY_MMAP,
-@@ -1115,10 +1164,24 @@ static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer
+@@ -1124,10 +1173,24 @@ static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer
      }
  
      if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
@@ -167,7 +167,7 @@ index 5020cbc..5e960d0 100644
          buf->buffer.m.planes = planes;
      } else {
          buf->width = buffers.format.fmt.pix.width;
-@@ -1152,19 +1215,31 @@ static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer
+@@ -1161,19 +1224,31 @@ static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer
  
          buf->addr = (uint8_t*)addr;
      } else {
@@ -210,7 +210,7 @@ index 5020cbc..5e960d0 100644
      }
  
      av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
-@@ -1182,6 +1257,8 @@ static void v4l2_request_buffer_free(V4L2RequestBuffer *buf)
+@@ -1191,6 +1266,8 @@ static void v4l2_request_buffer_free(V4L2RequestBuffer *buf)
  
      if (buf->fd >= 0)
          close(buf->fd);
@@ -219,7 +219,7 @@ index 5020cbc..5e960d0 100644
  }
  
  static void v4l2_request_frame_free(void *opaque, uint8_t *data)
-@@ -1222,7 +1299,9 @@ static AVBufferRef *v4l2_request_frame_alloc(void *opaque, size_t size)
+@@ -1231,7 +1308,9 @@ static AVBufferRef *v4l2_request_frame_alloc(void *opaque, size_t size)
      req = (V4L2RequestDescriptor*)data;
      req->request_fd = -1;
      req->output.fd = -1;
@@ -230,10 +230,10 @@ index 5020cbc..5e960d0 100644
  
      ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
-index 062276d..cf0a9a9 100644
+index 85be374..a229c36 100644
 --- a/libavcodec/v4l2_request.h
 +++ b/libavcodec/v4l2_request.h
-@@ -52,10 +52,20 @@ typedef struct V4L2RequestContext {
+@@ -53,10 +53,20 @@ typedef struct V4L2RequestContext {
  typedef struct V4L2RequestBuffer {
      int index;
      int fd;

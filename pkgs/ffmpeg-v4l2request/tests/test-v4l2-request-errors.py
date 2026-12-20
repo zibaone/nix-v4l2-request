@@ -5,7 +5,7 @@ Extrait littéralement les fonctions concernées de libavcodec/v4l2_request.c
 (donc du code patché réellement compilé), remplace ioctl/select/close par des
 mocks et injecte chaque transition (échecs QBUF, REQUEST_QUEUE, DQBUF, REINIT,
 timeout, EINTR, V4L2_BUF_FLAG_ERROR, fermeture). Le template C fournit les
-types FFmpeg/DRM minimaux et les assertions T0 à T19.
+types FFmpeg/DRM minimaux et les assertions T0 à T20.
 """
 
 import argparse
@@ -41,6 +41,8 @@ def extract(source):
                       "int ff_v4l2_request_decode_slice("),
         slice_between(source, "int ff_v4l2_request_uninit(",
                       "static int v4l2_request_buffer_alloc("),
+        slice_between(source, "static int v4l2_request_init_context(",
+                      "static int v4l2_request_probe_media_device("),
     ]
     return "\n".join(parts)
 
