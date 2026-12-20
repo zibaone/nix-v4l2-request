@@ -1,11 +1,39 @@
 # Spec — fencing explicite VPU↔GPU pour DRMPRIME (VP9, H616/H618)
 
-> Statut : proposition (Draft).
+> Statut : proposition (Draft) — **partiellement supérsédée le 2026-12-20**.
 > Date : 2026-11-10.
+>
+> **Avertissement 2026-12-20** : plusieurs comportements décrits ci-dessous
+> (NeedBuffer `true`, timeout traité comme succès, repli silencieux après échec
+> d'import) ont été **retirés** par la décision enregistrée dans
+> `docs/vp9-explicit-fencing.md` §13. Ils sont conservés ici comme historique,
+> signalés `RETIRE`, et ne doivent pas être relus comme l'état courant.
+> Voir §0 pour les exigences normatives à jour.
 > Périmètre : chemin VP9 cedrus → DRM PRIME → `RendererDRMPRIMEGLES` de Kodi,
 > sur OrangePi Zero 3 (H618). S'applique aux autres codecs DRMPRIME.
 > Sources : `docs/vp9-explicit-fencing.md` (ce dépôt) ; notes internes nixbian
 > (plan média H616/H618, rapport P0 VP9, inventaire codecs).
+
+## 0. État normatif — décision du 2026-12-20
+
+Ce document reste une proposition : la politique corrigée **n'est ni
+implémentée ni validée matériellement** à ce jour. Les entrées ci-dessous
+distinguent ce qui est exigé, ce qui a été observé dans les versions précédentes,
+et ce qui reste à faire.
+
+| Nature | Énoncé |
+|---|---|
+| **Exigence normative** | `dma_resv_wait_timeout(...) == 0` (timeout) est une erreur : le job V4L2 se termine en erreur, le buffer n'est pas réutilisé comme si la fence était signalée |
+| **Exigence normative** | Un import de fence échoué, même partiellement sur les objets d'un `AVDRMFrameDescriptor`, interdit la réutilisation jusqu'à protection effective ou récupération sûre |
+| **Exigence normative** | FD de fence invalide, descripteur absent/vide ou extension EGL indisponible : pas de réutilisation implicite ; le repli doit être un chemin distinct et explicitement validé |
+| **Exigence normative** | `NeedBuffer()` doit être piloté par un état de synchronisation par buffer, pas par une valeur constante |
+| **Comportement historique observé** | `NeedBuffer() == true` (§4/§6) évitait le gel du pool mais a été mesuré sans protection quand l'import échoue ; retiré |
+| **Comportement historique observé** | `ret == 0 → dev_warn + continuer` (§7/§8) a été mesuré comme unsafe côté producteur ; retiré |
+| **Travail restant** | Définir l'état par buffer, le chemin d'erreur du scheduler `v4l2_m2m` et les tests de sûreté (GPU lent, fence en erreur, import partiel, timeout) |
+
+Référence de décision : `nix-v4l2-request/docs/vp9-explicit-fencing.md` §13
+(état vérifié par lecture de code le 2026-12-20, aucune campagne matérielle
+rejouée dans cette passe). Ce document n'implémente pas ces exigences.
 
 ## 1. Contexte et problème
 
@@ -84,7 +112,7 @@ frame N :
     ├─ fd = FlushFence()       (eglDupNativeFenceFDANDROID)
     ├─ ioctl(B.fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, {DMA_BUF_SYNC_READ, fd})
     └─ close(fd)
-  NeedBuffer(B) → true  (B rendu au décodeur)
+  NeedBuffer(B) → true  (B rendu au décodeur)   <!-- RETIRE 2026-12-20 : voir §0 -->
 frame N+1 :
   ffmpeg re-queue B dans la capture V4L2
   cedrus, avant de programmer le VPU :
@@ -124,14 +152,15 @@ Fichier : `xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLE
   créer la fence native, récupérer le fd, importer sur chaque objet du
   `AVDRMFrameDescriptor` du buffer, fermer le fd.
 - `NeedBuffer` (~l.165) retourne `true` : la libération ne dépend plus d'une
-  fence userspace.
+  fence userspace. **RETIRE 2026-12-20** : remplacer par un état par buffer.
 - Le chemin `EGL_SYNC_FENCE_KHR` (`CreateFence`/`IsSignaled`) n'est plus
   utilisé pour la libération ; il peut être retiré de ce renderer.
 - Garde de compilation : le code natif est sous
   `#if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)`,
   comme dans `CEGLFence`.
 - Repli si `FlushFence()` échoue : conserver le comportement fence EGL ou
-  basculer sur le N+1 (voir §8).
+  basculer sur le N+1 (voir §8). **RETIRE 2026-12-20** : FD invalide ⇒ pas de
+  réutilisation implicite.
 
 ## 7. Composant B — cedrus
 
@@ -143,6 +172,7 @@ Fichier : `drivers/staging/media/sunxi/cedrus/cedrus_dec.c` (ou
 - Si `dbuf` non nul : `dma_resv_wait_timeout(dbuf->resv,
   DMA_RESV_USAGE_READ, true, msecs_to_jiffies(500))`.
 - `ret == 0` (timeout) : `dev_warn` et continuer (dégradation contrôlée).
+  **RETIRE 2026-12-20** : un timeout est une erreur, jamais un succès.
 - `ret < 0` (`-ERESTARTSYS`) : laisser le m2m gérer l'annulation.
 - Ne pas attendre dans `buf_queue` (contexte ioctl) : le job m2m est un
   kthread, il peut dormir.
@@ -152,7 +182,7 @@ Fichier : `drivers/staging/media/sunxi/cedrus/cedrus_dec.c` (ou
 | Cas | Comportement |
 |---|---|
 | `eglDupNativeFenceFDANDROID` indisponible/échoue | repli sur la fence EGL actuelle, puis N+1 si insuffisant |
-| Fence jamais signalée | timeout 500 ms, warning, poursuite (pas de blocage) |
+| Fence jamais signalée | ~~timeout 500 ms, warning, poursuite~~ **RETIRE 2026-12-20** : job en erreur (voir §0) |
 | Buffer non exporté | pas d'attente |
 | Import en double | à éviter : un import par buffer et par frame |
 | Fin de stream | les fences non signalées sont libérées avec le `dma_resv` |
