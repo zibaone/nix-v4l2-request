@@ -1824,9 +1824,9 @@ index 0000000..062276d
 +    struct v4l2_format format;
 +    int timestamp;
 +    /*
-+     * Set once STREAMON has succeeded on the V4L2 queues and cleared once
-+     * STREAMOFF has been issued. Used to release buffers queued outside the
-+     * media request (CAPTURE with request_fd == -1) on decode errors.
++     * Set after OUTPUT STREAMON succeeds (so a failed CAPTURE STREAMON is
++     * still cleaned up) and cleared only when both STREAMOFF ioctls succeed.
++     * Used to release CAPTURE queued outside the request (request_fd == -1).
 +     */
 +    int streaming;
 +    /*

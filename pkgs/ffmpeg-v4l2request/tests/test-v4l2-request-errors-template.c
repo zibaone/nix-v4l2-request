@@ -151,7 +151,8 @@ static int fail_dqbuf_output;
 static int fail_dqbuf_capture;
 static int fail_reinit;
 static int fail_set_controls;
-static int fail_streamoff;
+static int fail_streamoff_output;
+static int fail_streamoff_capture;
 static uint32_t dqbuf_output_flags;
 static uint32_t dqbuf_capture_flags;
 
@@ -172,7 +173,8 @@ static void reset_mock(void)
     fail_qbuf_output = fail_qbuf_capture = fail_request_queue = 0;
     fail_select_timeout = inject_eintr = 0;
     fail_dqbuf_output = fail_dqbuf_capture = fail_reinit = 0;
-    fail_set_controls = fail_streamoff = 0;
+    fail_set_controls = 0;
+    fail_streamoff_output = fail_streamoff_capture = 0;
     dqbuf_output_flags = dqbuf_capture_flags = 0;
     cnt_qbuf_output = cnt_qbuf_capture = cnt_request_queue = cnt_reinit = 0;
     cnt_select = cnt_dqbuf_output = cnt_dqbuf_capture = 0;
@@ -260,14 +262,20 @@ static int mock_ioctl(int fd, unsigned long request, ...)
         return 0;
     case VIDIOC_STREAMOFF: {
         enum v4l2_buf_type *type = va_arg(ap, enum v4l2_buf_type *);
+        int output = type && is_output_type(*type);
         va_end(ap);
-        if (type && is_output_type(*type))
+        if (output) {
             cnt_streamoff_output++;
-        else
+            if (fail_streamoff_output) {
+                errno = EPERM;
+                return -1;
+            }
+        } else {
             cnt_streamoff_capture++;
-        if (fail_streamoff) {
-            errno = EPERM;
-            return -1;
+            if (fail_streamoff_capture) {
+                errno = EPERM;
+                return -1;
+            }
         }
         return 0;
     }
@@ -532,15 +540,39 @@ static void test_t8_close_after_stopped_error(Fixture *f)
     CHECK(cnt_close == 2, "close count=%d", cnt_close);
 }
 
-static void test_t9_new_session(Fixture *f)
+static void test_t9_close_and_new_session(Fixture *f)
 {
-    cur_test = "T9 new session after close";
+    Fixture fresh;
+
+    cur_test = "T9 close then new context";
     fixture_init(f); reset_mock();
-    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
-    between_slices(f);
-    CHECK(call_decode(f, 0, 1) == 0, "last slice failed");
-    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 0, "state cap=%d failed=%d",
-          f->req.capture_queued, f->ctx.failed);
+    fail_qbuf_output = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "old context error path failed");
+    CHECK(f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "old ctx failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "old context uninit failed");
+    CHECK(cnt_close == 2, "old context close count=%d", cnt_close);
+
+    fixture_init(&fresh); reset_mock();
+    CHECK(fresh.ctx.failed == 0 && fresh.ctx.error_logged == 0 && fresh.ctx.streaming == 1,
+          "fresh ctx failed=%d logged=%d streaming=%d",
+          fresh.ctx.failed, fresh.ctx.error_logged, fresh.ctx.streaming);
+    CHECK(fresh.req.capture_queued == 0,
+          "fresh descriptor capture_queued=%d", fresh.req.capture_queued);
+    CHECK(call_decode(&fresh, 1, 0) == 0, "fresh first slice failed");
+    CHECK(fresh.req.capture_queued == 1, "fresh capture_queued=%d", fresh.req.capture_queued);
+    between_slices(&fresh);
+    CHECK(call_decode(&fresh, 0, 1) == 0, "fresh last slice failed");
+    CHECK(fresh.req.capture_queued == 0 && fresh.ctx.failed == 0,
+          "fresh final state cap=%d failed=%d",
+          fresh.req.capture_queued, fresh.ctx.failed);
+    CHECK(cnt_qbuf_output == 2 && cnt_qbuf_capture == 1 &&
+          cnt_dqbuf_output == 2 && cnt_dqbuf_capture == 1 &&
+          cnt_reinit == 2 && cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "fresh session ioctl counts out=%d cap=%d dqout=%d dqcap=%d reinit=%d stop=%d/%d",
+          cnt_qbuf_output, cnt_qbuf_capture, cnt_dqbuf_output, cnt_dqbuf_capture,
+          cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
 }
 
 static void test_t10_inconsistent_reuse(Fixture *f)
@@ -616,6 +648,115 @@ static void test_t14_eintr_retry(Fixture *f)
           f->req.capture_queued, f->ctx.failed);
 }
 
+static void test_t15_reinit_fail_completed(Fixture *f)
+{
+    cur_test = "T15 REINIT fails after completed request";
+    fixture_init(f); reset_mock();
+    fail_reinit = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 1 &&
+          cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1 && cnt_reinit == 1,
+          "counts qbuf=%d/%d dqbuf=%d/%d reinit=%d",
+          cnt_qbuf_output, cnt_qbuf_capture, cnt_dqbuf_output, cnt_dqbuf_capture, cnt_reinit);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup streamoff=%d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d",
+          f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(strstr(last_error_log, "phase=request_reinit") != NULL, "log: %s", last_error_log);
+}
+
+static void test_t16_reinit_fail_buffer_error(Fixture *f)
+{
+    cur_test = "T16 REINIT fails after V4L2_BUF_FLAG_ERROR";
+    fixture_init(f); reset_mock();
+    dqbuf_output_flags = V4L2_BUF_FLAG_ERROR;
+    fail_reinit = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1,
+          "DQBUF retried (out=%d cap=%d)", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d",
+          cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d",
+          f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(strstr(last_error_log, "buffer_error") != NULL &&
+          strstr(last_error_log, "request_reinit") != NULL, "log: %s", last_error_log);
+}
+
+static void test_t17_streamoff_output_fail_retry(Fixture *f)
+{
+    cur_test = "T17 STREAMOFF OUTPUT fails, CAPTURE succeeds";
+    fixture_init(f); reset_mock();
+    fail_qbuf_output = 1;
+    fail_streamoff_output = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.streaming == 1, "streaming=%d after partial STREAMOFF", f->ctx.streaming);
+    CHECK(f->ctx.failed == 1 && f->req.capture_queued == 0,
+          "state cap=%d failed=%d", f->req.capture_queued, f->ctx.failed);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.streaming == 0, "streaming=%d after retry", f->ctx.streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
+static void test_t18_streamoff_capture_fail_retry(Fixture *f)
+{
+    cur_test = "T18 STREAMOFF CAPTURE fails, OUTPUT succeeds";
+    fixture_init(f); reset_mock();
+    fail_request_queue = 1;
+    fail_streamoff_capture = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_capture == 1 && cnt_reinit == 1 &&
+          cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup qbufcap=%d reinit=%d stop=%d/%d",
+          cnt_qbuf_capture, cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.streaming == 1, "streaming=%d after partial STREAMOFF", f->ctx.streaming);
+    CHECK(f->ctx.failed == 1 && f->req.capture_queued == 1,
+          "pending CAPTURE state lost (cap=%d failed=%d)",
+          f->req.capture_queued, f->ctx.failed);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.streaming == 0, "streaming=%d after retry", f->ctx.streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
+static void test_t19_close_streamoff_still_failing(Fixture *f)
+{
+    cur_test = "T19 close with STREAMOFF still failing";
+    fixture_init(f); reset_mock();
+    fail_qbuf_output = 1;
+    fail_streamoff_output = 1;
+    fail_streamoff_capture = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "stop attempts out=%d cap=%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.streaming == 1 && f->ctx.failed == 1,
+          "state streaming=%d failed=%d", f->ctx.streaming, f->ctx.failed);
+    reset_mock();
+    fail_streamoff_output = 1;
+    fail_streamoff_capture = 1;
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "close retry STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(cnt_close == 2, "descriptors not closed (%d)", cnt_close);
+    CHECK(f->ctx.streaming == 1, "streaming=%d after failed close stop", f->ctx.streaming);
+    CHECK(f->ctx.failed == 1, "failed=%d after close", f->ctx.failed);
+    reset_mock();
+    CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "failed context reused after close");
+    CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0 && cnt_dqbuf_output == 0 &&
+          cnt_dqbuf_capture == 0 && cnt_reinit == 0 && cnt_request_queue == 0 &&
+          cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "ioctl after failed close");
+}
+
 int main(void)
 {
     Fixture f;
@@ -629,17 +770,22 @@ int main(void)
     test_t6_timeout_and_close(&f);
     test_t7_intermediate_error(&f);
     test_t8_close_after_stopped_error(&f);
-    test_t9_new_session(&f);
+    test_t9_close_and_new_session(&f);
     test_t10_inconsistent_reuse(&f);
     test_t11_buffer_error_final(&f);
     test_t12_buffer_error_nonfinal(&f);
     test_t13_set_controls_error(&f);
     test_t14_eintr_retry(&f);
+    test_t15_reinit_fail_completed(&f);
+    test_t16_reinit_fail_buffer_error(&f);
+    test_t17_streamoff_output_fail_retry(&f);
+    test_t18_streamoff_capture_fail_retry(&f);
+    test_t19_close_streamoff_still_failing(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T14 synthetic error-state tests passed\n");
+    printf("OK: T0-T19 synthetic error-state tests passed\n");
     return 0;
 }
