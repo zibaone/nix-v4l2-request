@@ -240,8 +240,8 @@ plus qu'un cache pour une architecture abandonnée.
 | gate `hwconfig` (h264 + hevc) sur aarch64 | passe : `pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm` |
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
 | gate synthétique `v4l2-errors` (T0–T20) | passe sur x86_64 ; intégré à `nix flake check` |
-| `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50626044329` verte |
-| **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
+| `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50666376727` vert (1 h 16 min 38 s) sur `4de68d8` ; run `50674847877` déclenché sur `61cd84a` (états streaming par file) |
+| **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte sur la révision précédente, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
 | **affichage Kodi VP9** | image avec le patch 0006 ; `wa` 30-44 % → patch retiré ; fencing noyau spécifié |
 
