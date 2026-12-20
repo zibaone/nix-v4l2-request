@@ -20,6 +20,23 @@ toujours pas mesuré (voir le README, § État vérifié).
   par chargement depuis l'initrd, procédure de migration vers
   `CONFIG_SUN50I_H6_PRCM_PPU=y` et pièges à éviter.
 
+### Fixed
+
+- **Boucle EPERM de `CDVDVideoCodecDRMPRIME` sur session V4L2 abandonnée**
+  (flux Xtream `56838` sur la N5 : 11 h, ~110 % CPU). Côté FFmpeg,
+  `v4l2_request_queue_decode()` lit désormais `V4L2_BUF_FLAG_ERROR` (le TODO
+  de la série LibreELEC) et abandonne la frame en `AVERROR_INVALIDDATA` ; sur
+  échec d'ioctl après abandon de session, il renvoie aussi
+  `AVERROR_INVALIDDATA` au lieu de `-1` (remonté en `AVERROR(EPERM)`), avec un
+  journal unique par contexte et un marqueur `failed` pour échouer vite sans
+  nouvel ioctl. Côté Kodi, le patch `0006` réserve `false` à
+  `AVERROR(EAGAIN)` dans `AddData()` : toute autre erreur consomme le paquet
+  et le journal est limité à la première erreur de la rafale
+  (`AVERROR_EOF`/`AVERROR_INVALIDDATA` restent consommés). Mesures et
+  non-régressions : voir README, § « Gestion des erreurs de session V4L2 ».
+  La capture du flux `56838` montre des erreurs de décodage `bytestream` à la
+  source (H.264 tronqué) : pas de patch noyau `meson-amvdec`.
+
 ## [0.2.0] - 2026-10-23
 
 ### Added

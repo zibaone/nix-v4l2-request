@@ -52,6 +52,49 @@ Le second patch est indispensable pour la variante FFmpeg 7 (série LibreELEC
 master), où `device_type` devient `V4L2REQUEST` ; avec la série 6.x il est sans
 effet de bord, Kodi 21.3 accepte déjà `DRM`.
 
+## Gestion des erreurs de session V4L2
+
+Un décodeur stateless peut abandonner sa session sur une image invalide : sur
+`meson-amvdec` (flux H.264 `56838` sur la N5), une image incomplète est rendue
+en `VB2_BUF_STATE_ERROR` puis le pilote met les deux files en erreur
+(`vb2_queue_error`), et les ioctl suivants répondent `-EPERM`. Avant ce
+correctif, FFmpeg renvoyait `-1` (`AVERROR(EPERM)`) et Kodi 21.3
+`CDVDVideoCodecDRMPRIME::AddData()` renvoyait `false` : `CVideoPlayerVideo`
+réémettait le même paquet à l'infini (11 h mesurées, ~110 % CPU).
+
+Le correctif est réparti aux deux étages :
+
+- **FFmpeg** (`0001-v4l2-request-ffmpeg-6.1.6.patch`, ajout local à la série
+  LibreELEC 12) : `v4l2_request_queue_decode()` lit `V4L2_BUF_FLAG_ERROR` sur
+  les buffers déqueués et abandonne la frame en `AVERROR_INVALIDDATA` ; sur
+  échec d'ioctl (set controls, queue, select, dequeue, reinit), il renvoie
+  `AVERROR_INVALIDDATA` au lieu de `-1`, journalise une seule fois par contexte
+  et marque `ctx->failed` pour que les paquets suivants échouent vite sans
+  nouvel ioctl.
+- **Kodi 21.3** (`0006-drmprime-adddata-no-loop.patch`) : `AddData()` réserve
+  `false` à `AVERROR(EAGAIN)` (seul cas où le paquet n'est pas consommé) ;
+  toute autre erreur consomme le paquet et le journal est limité à la première
+  erreur de la rafale. `AVERROR_EOF` et `AVERROR_INVALIDDATA` gardent leur
+  comportement (paquet consommé).
+
+Le contrat en cas de session abandonnée est donc : le son continue, l'image
+reste noire jusqu'au zap ou à la réouverture du décodeur, sans boucle ni
+consommation CPU anormale.
+
+Mesuré après le correctif : sur Orange Pi Zero 3 (sunxi64, `cedrus`, même
+paquet), `288410` (H.264) et `56655` (HEVC) ouvrent
+`CDVDVideoCodecDRMPRIME` en `speed=1`, le temps avance (17,9 s après 20 s ;
++5,4 s sur 4 s), zéro `send packet failed`, zéro unité en échec. Sur la N5,
+`56838` a été rejoué 60 s sans boucle (`speed=1`, ~53-57 % CPU, zéro erreur
+`AddData`), mais le flux était redevenu lisible sur ce créneau et la carte a
+cessé de répondre juste après pendant une lecture PVR `56655` HEVC (pas de
+watchdog ; redémarrage physique nécessaire) : la revalidation N5 de la
+branche d'erreur et des témoins `288410`/`906760` reste à refaire (voir
+`HavenOS/HANDOFF.md`). La capture de `56838` montre des erreurs de décodage
+`bytestream` en logiciel (H.264 tronqué à la source) : pas de patch noyau
+`meson-amvdec`. CI native ARM `50626044329` verte (ffmpeg, kodi, kodi-kiosk,
+kiosk-closure construits et poussés au cache `nixelec`).
+
 ## Utilisation
 
 ```bash
@@ -162,7 +205,8 @@ plus qu'un cache pour une architecture abandonnée.
 | `nix build .#packages.aarch64-linux.kodi-kiosk` | construit en CI (variante consommée par l'image) |
 | gate `hwconfig` (h264 + hevc) sur aarch64 | passe : `pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm` |
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
-| `nix flake check` (formatage inclus) | bloque la CI et protège `master` |
+| `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50626044329` verte |
+| **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
 | **affichage Kodi VP9** | image avec le patch 0006 ; `wa` 30-44 % → patch retiré ; fencing noyau spécifié |
 
@@ -185,8 +229,10 @@ Ce qui reste ouvert :
 | élément | auteur | source | licence |
 |---|---|---|---|
 | série FFmpeg `v4l2-request` | projet **LibreELEC** (chaque patch garde la signature de son auteur) | [`LibreELEC.tv` @ `7cf13a1fbde5`](https://github.com/LibreELEC/LibreELEC.tv/blob/7cf13a1fbde5/packages/multimedia/ffmpeg/patches/v4l2-request/ffmpeg-001-v4l2-request.patch), `ffmpeg-001-v4l2-request.patch`, 170 543 octets, `sha256:0f638d58feb19dfd…` | GPL-2.0 |
+| gestion des erreurs de requête V4L2 | ce dépôt (2026-12-20) | `pkgs/ffmpeg-v4l2request/patches/0001-v4l2-request-ffmpeg-6.1.6.patch`, section « Gestion des erreurs de requête » en tête | GPL-2.0 |
 | rebase 6.0.1 → 6.1.6 | ce dépôt | `pkgs/ffmpeg-v4l2request/patches/0001-v4l2-request-ffmpeg-6.1.6.patch` — le diff source appliqué, suivi des seules adaptations, listées en tête de fichier | GPL-2.0 |
 | patch Kodi | **Jonas Karlman** ([@Kwiboo](https://github.com/Kwiboo)), commit `ed324259c8b9` | [xbmc#25467](https://github.com/xbmc/xbmc/pull/25467) « CDVDVideoCodecDRMPRIME: Fix use of v4l2request hwdevice », 1 fichier, +29/−25, mergée le 2024-12-21 | GPL-2.0 |
+| garde-fou `AddData` Kodi | ce dépôt (2026-12-20) | `pkgs/kodi/patches/0006-drmprime-adddata-no-loop.patch` | GPL-2.0 |
 | `test-hwconfig.c`, flake, overlays, CI | ce dépôt | — | MIT (voir `LICENSE`) |
 
 Aucun patch n'est réécrit de mémoire : le fichier FFmpeg est le diff source
