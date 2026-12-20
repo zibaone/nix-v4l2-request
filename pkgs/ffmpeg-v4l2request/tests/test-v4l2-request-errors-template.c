@@ -150,6 +150,7 @@ static int64_t av_gettime_relative(void)
 }
 
 /* --- mock V4L2 / request ioctls --- */
+static int fail_g_fmt;
 static int fail_qbuf_output;
 static int fail_qbuf_capture;
 static int fail_request_queue;
@@ -184,6 +185,7 @@ static int last_qbuf_capture_request_fd = -999;
 
 static void reset_mock(void)
 {
+    fail_g_fmt = 0;
     fail_qbuf_output = fail_qbuf_capture = fail_request_queue = 0;
     fail_select_timeout = inject_eintr = 0;
     fail_dqbuf_output = fail_dqbuf_capture = fail_reinit = 0;
@@ -213,6 +215,16 @@ static int mock_ioctl(int fd, unsigned long request, ...)
     va_start(ap, request);
 
     switch (request) {
+    case VIDIOC_G_FMT: {
+        struct v4l2_format *fmt = va_arg(ap, struct v4l2_format *);
+        (void)fmt;
+        va_end(ap);
+        if (fail_g_fmt) {
+            errno = EPERM;
+            return -1;
+        }
+        return 0;
+    }
     case VIDIOC_S_EXT_CTRLS:
         va_arg(ap, struct v4l2_ext_controls *);
         va_end(ap);
@@ -837,13 +849,39 @@ static void test_t20_init_capture_streamon_fail(Fixture *f)
     f->ctx.output_streaming = 0;
     f->ctx.capture_streaming = 0;
     fail_streamon_capture = 1;
-    CHECK(v4l2_request_init_context(&f->avctx) == AVERROR(EINVAL),
-          "init_context did not fail with EINVAL");
+    CHECK(v4l2_request_init_context(&f->avctx) == AVERROR(EPERM),
+          "init_context did not preserve EPERM");
     CHECK(cnt_streamon_output == 1 && cnt_streamon_capture == 1,
           "streamon attempts out=%d cap=%d",
           cnt_streamon_output, cnt_streamon_capture);
     CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 0,
           "cleanup STREAMOFF out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
+          "ctx state out=%d cap=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 0,
+          "device state out=%d cap=%d",
+          dev_output_streaming, dev_capture_streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
+static void test_t21_init_get_format_fail(Fixture *f)
+{
+    cur_test = "T21 VIDIOC_G_FMT fails with EPERM";
+    fixture_init(f); reset_mock();
+    dev_output_streaming = 0;
+    dev_capture_streaming = 0;
+    f->ctx.output_streaming = 0;
+    f->ctx.capture_streaming = 0;
+    fail_g_fmt = 1;
+    CHECK(v4l2_request_init_context(&f->avctx) == AVERROR(EPERM),
+          "init_context did not preserve EPERM from VIDIOC_G_FMT");
+    CHECK(cnt_streamon_output == 0 && cnt_streamon_capture == 0,
+          "unexpected STREAMON out=%d cap=%d",
+          cnt_streamon_output, cnt_streamon_capture);
+    CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "unexpected STREAMOFF out=%d cap=%d",
           cnt_streamoff_output, cnt_streamoff_capture);
     CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
           "ctx state out=%d cap=%d",
@@ -879,11 +917,12 @@ int main(void)
     test_t18_capture_stops_output_fails_retry(&f);
     test_t19_close_streamoff_still_failing(&f);
     test_t20_init_capture_streamon_fail(&f);
+    test_t21_init_get_format_fail(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T20 synthetic error-state tests passed\n");
+    printf("OK: T0-T21 synthetic error-state tests passed\n");
     return 0;
 }

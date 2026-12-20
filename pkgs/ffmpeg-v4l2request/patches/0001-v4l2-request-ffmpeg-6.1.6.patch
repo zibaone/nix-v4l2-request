@@ -61,7 +61,9 @@ libavcodec/v4l2_request.{c,h} :
     files encore actives ; `ctx->output_streaming` et `ctx->capture_streaming`
     sont suivis séparément (positionnés après leur STREAMON respectif, effacés
     après leur STREAMOFF) pour ne jamais refaire STREAMOFF sur une file déjà
-    arrêtée (vb2 renvoie -EINVAL) ;
+    arrêtée (vb2 renvoie -EINVAL) ; les échecs de VIDIOC_G_FMT et des deux
+    VIDIOC_STREAMON dans `v4l2_request_init_context()` conservent leur errno
+    (`AVERROR(err)`) au lieu d'être masqués en EINVAL ;
   - `select()` est réessayé sur EINTR avec le temps restant ;
   - `v4l2_request_set_drm_descriptor()` renvoie AVERROR_INVALIDDATA (et non
     -1) pour un format de capture inconnu.
@@ -471,10 +473,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..08f8cf2
+index 0000000..b4f3262
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1321 @@
+@@ -0,0 +1,1324 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1342,8 +1344,9 @@ index 0000000..08f8cf2
 +
 +    ret = ioctl(ctx->video_fd, VIDIOC_G_FMT, &ctx->format);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
-+        ret = AVERROR(EINVAL);
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
 +        goto fail;
 +    }
 +
@@ -1363,16 +1366,18 @@ index 0000000..08f8cf2
 +
 +    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->output_type);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: output stream on failed, %s (%d)\n", __func__, strerror(errno), errno);
-+        ret = AVERROR(EINVAL);
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: output stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
 +        goto fail;
 +    }
 +    ctx->output_streaming = 1;
 +
 +    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->format.type);
 +    if (ret < 0) {
-+        av_log(avctx, AV_LOG_ERROR, "%s: capture stream on failed, %s (%d)\n", __func__, strerror(errno), errno);
-+        ret = AVERROR(EINVAL);
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: capture stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
 +        goto fail;
 +    }
 +    ctx->capture_streaming = 1;
