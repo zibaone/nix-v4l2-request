@@ -262,3 +262,73 @@ video » comme cas d'usage de `IMPORT_SYNC_FILE` : c'est l'argument d'amont.
   (ligne ~165).
 - linux-media : RFC « videobuf2: opt-in dma_resv producer fences » (avril 2026) ;
   patchset « V4L2 Explicit Synchronization » (Padovan, v8, 2018, non fusionné).
+
+## 13. État vérifié — 2026-12-20 (audit transversal)
+
+> Section datée ajoutée à l'étude §1–12. Les constats ci-dessous viennent de
+> lecture de code et de l'historique Git ; **aucune campagne matérielle n'a été
+> rejouée dans cette passe**. L'étude d'origine reste valable comme concep­tion.
+
+### 13.1 P0 confirmés par lecture des fichiers
+
+| ID | Fichier | Constat vérifié | Décision |
+|---|---|---|---|
+| P0-01 | `nixelec-sunxi64/patches/kernel/cedrus-wait-dst-fences.patch:42-46` | `dma_resv_wait_timeout(..., 500 ms)` renvoie `0` au timeout ; le code journalise puis `return 0` : le job est déclaré réussi | Timeout = `-ETIMEDOUT` ; vérifier que le scheduler `v4l2_m2m` marque le buffer en erreur et n'autorise pas sa réutilisation |
+| P0-02 | `pkgs/kodi/patches/0005-drmprime-import-sync-file.patch:84-86` | `DMA_BUF_IOCTL_IMPORT_SYNC_FILE` en échec → `LOGWARNING` puis poursuite | Import partiel = échec logique ; pas de réutilisation tant que la protection n'est pas effective |
+| P0-03 | même patch, `NeedBuffer()` | `return false` est **délibéré et mesuré** (11/11 : `true` gelait le pool avec OSD, rafales de `timeout waiting for buffer`) | Ne pas rétablir `true` ; suivre un état de synchronisation par buffer |
+
+Commandes de vérification :
+
+```
+grep -n -A6 'timeout waiting for dst fences' nixelec-sunxi64/patches/kernel/cedrus-wait-dst-fences.patch
+grep -n -A3 'DMA_BUF_IOCTL_IMPORT_SYNC_FILE' pkgs/kodi/patches/0005-drmprime-import-sync-file.patch
+grep -n -A12 'bool.*NeedBuffer' pkgs/kodi/patches/0005-drmprime-import-sync-file.patch
+```
+
+### 13.2 Contrat de restitution (à vérifier, pas encore implémenté)
+
+| État | Autorisation de réutilisation |
+|---|---|
+| Tous les objets DMA-BUF protégés | Après signalement des fences importées |
+| Import partiel | Interdite |
+| FD de fence invalide (`FlushFence`) | Interdite |
+| Descripteur absent / vide | Interdite ; le repli EGL doit être un chemin distinct et explicite |
+| Extension EGL absente | Interdite sans autre protection démontrée |
+| Timeout noyau (`dma_resv_wait_timeout`) | Interdite ; job terminé en erreur |
+| Aucun DMA-BUF exploitable | Repli explicitement validé, jamais confondu avec un succès |
+
+Transitions à modéliser : `DECODER_WRITING → READY_FOR_GPU → GPU_READING → REUSABLE`.
+Toute erreur mène à un état non réutilisable jusqu'à récupération sûre. Le
+contrat doit préciser propriété du buffer, lecteurs simultanés, sens et durée
+de vie des fences, et le chemin de récupération.
+
+### 13.3 Politique par plateforme — ne pas mutualiser la garantie
+
+- **Allwinner / Cedrus / DE33** : la protection est la fence GPU importée dans
+  le `dma_resv` puis attendue côté producteur. Le patch Kodi 0005 et le patch
+  Cedrus forment un couple indissociable.
+- **Amlogic / `meson-amvdec`** : les patches VPU 0119–0123 n'ajoutent aucun
+  mécanisme `dma_resv` / `IMPORT_SYNC_FILE` équivalent. Ne pas appliquer le
+  patch 0005 tel quel sur cette famille ; définir une politique propre ou
+  conserver un chemin de restitution sûr spécifique.
+- Ce que l'on peut partager : identité plateforme, capacités annoncées,
+  description des objets DRM PRIME, état du décodage, remontée d'erreurs et
+  diagnostic. Les mécanismes de synchronisation restent propres à chaque
+  producteur.
+
+### 13.4 Niveaux de preuve
+
+| Niveau | État au 20/12 |
+|---|---|
+| Lecture de code / historique Git | Confirmé (commandes ci-dessus) |
+| Évaluation Nix locale | Non exécutée dans cet audit |
+| CI distante | Partielle : `nixelec-sunxi64` `50676464104` en cours sur `8e9029b` ; job média non terminé |
+| Campagne matérielle DMA-BUF | Non exécutée |
+| Validation visuelle | Non exécutée |
+
+### 13.5 Ce qui n'est pas encore une preuve
+
+Un import de fence réussi dans les logs n'est pas la preuve que le GPU a fini
+sa lecture au moment de la réécriture. La campagne A doit mesurer : GPU lent,
+fence non signalée, fence en erreur, import partiel, timeout, arrêt Kodi puis
+reprise — sur H618 puis sur N5.
