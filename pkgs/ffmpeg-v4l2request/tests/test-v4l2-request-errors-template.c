@@ -892,6 +892,32 @@ static void test_t21_init_get_format_fail(Fixture *f)
     CHECK(cnt_close == 2, "close count=%d", cnt_close);
 }
 
+static void test_t22_init_output_streamon_fail(Fixture *f)
+{
+    cur_test = "T22 VIDIOC_STREAMON OUTPUT fails with EPERM";
+    fixture_init(f); reset_mock();
+    dev_output_streaming = 0;
+    dev_capture_streaming = 0;
+    f->ctx.output_streaming = 0;
+    f->ctx.capture_streaming = 0;
+    fail_streamon_output = 1;
+    CHECK(v4l2_request_init_context(&f->avctx) == AVERROR(EPERM),
+          "init_context did not preserve EPERM from OUTPUT STREAMON");
+    CHECK(cnt_streamon_output == 1 && cnt_streamon_capture == 0,
+          "unexpected STREAMON out=%d cap=%d",
+          cnt_streamon_output, cnt_streamon_capture);
+    CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "unexpected STREAMOFF out=%d cap=%d",
+          cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->ctx.output_streaming == 0 && f->ctx.capture_streaming == 0,
+          "ctx state out=%d cap=%d",
+          f->ctx.output_streaming, f->ctx.capture_streaming);
+    CHECK(dev_output_streaming == 0 && dev_capture_streaming == 0,
+          "device state out=%d cap=%d",
+          dev_output_streaming, dev_capture_streaming);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
 int main(void)
 {
     Fixture f;
@@ -918,11 +944,12 @@ int main(void)
     test_t19_close_streamoff_still_failing(&f);
     test_t20_init_capture_streamon_fail(&f);
     test_t21_init_get_format_fail(&f);
+    test_t22_init_output_streamon_fail(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T21 synthetic error-state tests passed\n");
+    printf("OK: T0-T22 synthetic error-state tests passed\n");
     return 0;
 }

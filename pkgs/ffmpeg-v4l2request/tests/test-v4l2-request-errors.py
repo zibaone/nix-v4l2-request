@@ -5,7 +5,7 @@ Extrait littéralement les fonctions concernées de libavcodec/v4l2_request.c
 (donc du code patché réellement compilé), remplace ioctl/select/close par des
 mocks et injecte chaque transition (échecs QBUF, REQUEST_QUEUE, DQBUF, REINIT,
 timeout, EINTR, V4L2_BUF_FLAG_ERROR, fermeture). Le template C fournit les
-types FFmpeg/DRM minimaux et les assertions T0 à T21.
+types FFmpeg/DRM minimaux et les assertions T0 à T22.
 """
 
 import argparse
