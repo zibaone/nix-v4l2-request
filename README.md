@@ -99,13 +99,15 @@ consommation CPU anormale.
 Le gate synthétique `checks.<system>.v4l2-errors`
 (`pkgs/ffmpeg-v4l2request/tests/test-v4l2-request-errors.py`) extrait les
 fonctions concernées du `v4l2_request.c` patché, remplace `ioctl`/`select`/
-`close` par des mocks et injecte les transitions T0 à T14 : slices
+`close` par des mocks et injecte les transitions T0 à T19 : slices
 multiples avec `capture_queued` persistant, échecs QBUF OUTPUT/CAPTURE,
-REQUEST_QUEUE, REINIT, DQBUF OUTPUT/CAPTURE, timeout (aucun REINIT/DQBUF/
-STREAMOFF prématuré, démontage à la fermeture), `select()` interrompu par
-EINTR, `V4L2_BUF_FLAG_ERROR` final et non final, réutilisation incohérente
-d'un descripteur, fermeture puis nouvelle session. Il passe sur FFmpeg 6.1.6
-et sur le patch LibreELEC 6.0.1 (même harnais).
+REQUEST_QUEUE, REINIT (avant et après `V4L2_BUF_FLAG_ERROR`), DQBUF
+OUTPUT/CAPTURE, timeout (aucun REINIT/DQBUF/STREAMOFF prématuré, démontage à
+la fermeture), `select()` interrompu par EINTR, `V4L2_BUF_FLAG_ERROR` final et
+non final, STREAMOFF OUTPUT/CAPTURE partiellement puis totalement en échec
+avec nouvel essai à la fermeture, réutilisation incohérente d'un descripteur,
+fermeture puis nouveau contexte. Il passe sur FFmpeg 6.1.6 et sur le patch
+LibreELEC 6.0.1 (même harnais).
 
 Mesuré après le correctif : sur Orange Pi Zero 3 (sunxi64, `cedrus`, même
 paquet), `288410` (H.264) et `56655` (HEVC) ouvrent
@@ -231,7 +233,7 @@ plus qu'un cache pour une architecture abandonnée.
 | `nix build .#packages.aarch64-linux.kodi-kiosk` | construit en CI (variante consommée par l'image) |
 | gate `hwconfig` (h264 + hevc) sur aarch64 | passe : `pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm` |
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
-| gate synthétique `v4l2-errors` (T0–T14) | passe sur x86_64 ; intégré à `nix flake check` |
+| gate synthétique `v4l2-errors` (T0–T19) | passe sur x86_64 ; intégré à `nix flake check` |
 | `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50626044329` verte |
 | **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
