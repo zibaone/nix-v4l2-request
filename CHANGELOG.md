@@ -28,8 +28,12 @@ toujours pas mesuré (voir le README, § État vérifié).
   de la série LibreELEC) et abandonne la frame en `AVERROR_INVALIDDATA` ; sur
   échec d'ioctl après abandon de session, il renvoie aussi
   `AVERROR_INVALIDDATA` au lieu de `-1` (remonté en `AVERROR(EPERM)`), avec un
-  journal unique par contexte et un marqueur `failed` pour échouer vite sans
-  nouvel ioctl. Côté Kodi, le patch `0006` réserve `false` à
+  journal unique par contexte identifiant la phase et un marqueur `failed`
+  terminal pour échouer vite sans nouvel ioctl. La machine d'état suit
+  OUTPUT/CAPTURE/requête/déqueues (pas de double déqueue ni de DQBUF/REINIT
+  sur une requête encore chez le pilote), `select()` est réessayé sur EINTR,
+  et `v4l2_request_set_drm_descriptor()` renvoie `AVERROR_INVALIDDATA` pour un
+  format inconnu. Côté Kodi, le patch `0006` réserve `false` à
   `AVERROR(EAGAIN)` dans `AddData()` : toute autre erreur consomme le paquet
   et le journal est limité à la première erreur de la rafale
   (`AVERROR_EOF`/`AVERROR_INVALIDDATA` restent consommés). Mesures et

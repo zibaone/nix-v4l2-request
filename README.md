@@ -67,10 +67,15 @@ Le correctif est réparti aux deux étages :
 - **FFmpeg** (`0001-v4l2-request-ffmpeg-6.1.6.patch`, ajout local à la série
   LibreELEC 12) : `v4l2_request_queue_decode()` lit `V4L2_BUF_FLAG_ERROR` sur
   les buffers déqueués et abandonne la frame en `AVERROR_INVALIDDATA` ; sur
-  échec d'ioctl (set controls, queue, select, dequeue, reinit), il renvoie
-  `AVERROR_INVALIDDATA` au lieu de `-1`, journalise une seule fois par contexte
-  et marque `ctx->failed` pour que les paquets suivants échouent vite sans
-  nouvel ioctl.
+  échec d'ioctl (set controls, queue output/capture, request, select, dequeue,
+  reinit), il renvoie `AVERROR_INVALIDDATA` au lieu de `-1`, journalise une
+  seule fois par contexte avec la phase en échec, et marque `ctx->failed`
+  (état terminal de session, non effacé par un flush FFmpeg ; seul un nouveau
+  contexte le réinitialise). Une machine d'état suit OUTPUT, CAPTURE, la
+  requête et les déqueues : le nettoyage ne déqueue jamais deux fois, ne
+  touche pas une requête encore chez le pilote et ne fait REINIT que lorsque
+  son état le permet ; `select()` est réessayé sur `EINTR` avec le temps
+  restant ; un format DRM inconnu renvoie `AVERROR_INVALIDDATA` et non `-1`.
 - **Kodi 21.3** (`0006-drmprime-adddata-no-loop.patch`) : `AddData()` réserve
   `false` à `AVERROR(EAGAIN)` (seul cas où le paquet n'est pas consommé) ;
   toute autre erreur consomme le paquet et le journal est limité à la première
