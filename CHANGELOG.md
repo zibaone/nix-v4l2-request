@@ -5,9 +5,12 @@ Toutes les évolutions notables de `nix-v4l2-request` sont consignées ici.
 Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
 versionnage suit [SemVer](https://semver.org/lang/fr/).
 
-Le contrat vérifié en CI porte sur la **construction** des paquets et sur le
-contrat hwaccel (`avcodec_get_hw_config`) ; le décodage sur H618 réel n'est
-toujours pas mesuré (voir le README, § État vérifié).
+Le contrat vérifié en CI porte sur la **construction** des paquets, le
+contrat hwaccel (`avcodec_get_hw_config`) et le harnais synthétique
+`v4l2-errors`. Les mesures matérielles H618 et N5 sont décrites dans le
+README (§ État vérifié et § Gestion des erreurs de session V4L2) ; la
+revalidation matérielle de la révision finale et le cas d'erreur initial sur
+N5 restent incomplets.
 
 ## [Unreleased]
 
@@ -33,10 +36,12 @@ toujours pas mesuré (voir le README, § État vérifié).
   OUTPUT/CAPTURE/requête/déqueues (pas de double déqueue ni de DQBUF/REINIT
   sur une requête encore chez le pilote) ; l'état CAPTURE
   (`V4L2RequestDescriptor.capture_queued`) persiste entre les slices et
-  `VIDIOC_STREAMOFF` libère les files quand `REINIT` ne peut pas déqueuer un
-  CAPTURE mis en queue indépendamment de la requête. `select()` est réessayé
-  sur EINTR, et `v4l2_request_set_drm_descriptor()` renvoie
-  `AVERROR_INVALIDDATA` pour un format inconnu. Côté Kodi, le patch `0006`
+  `VIDIOC_STREAMOFF` libère les files encore actives quand `REINIT` ne peut
+  pas déqueuer un CAPTURE mis en queue indépendamment de la requête ; les
+  états `output_streaming` et `capture_streaming` sont suivis séparément pour
+  ne pas refaire STREAMOFF sur une file déjà arrêtée (vb2 renvoie `EINVAL`).
+  `select()` est réessayé sur EINTR, et `v4l2_request_set_drm_descriptor()`
+  renvoie `AVERROR_INVALIDDATA` pour un format inconnu. Côté Kodi, le patch `0006`
   réserve `false` à
   `AVERROR(EAGAIN)` dans `AddData()` : toute autre erreur consomme le paquet
   et le journal est limité à la première erreur de la rafale
