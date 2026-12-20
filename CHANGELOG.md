@@ -31,9 +31,13 @@ toujours pas mesuré (voir le README, § État vérifié).
   journal unique par contexte identifiant la phase et un marqueur `failed`
   terminal pour échouer vite sans nouvel ioctl. La machine d'état suit
   OUTPUT/CAPTURE/requête/déqueues (pas de double déqueue ni de DQBUF/REINIT
-  sur une requête encore chez le pilote), `select()` est réessayé sur EINTR,
-  et `v4l2_request_set_drm_descriptor()` renvoie `AVERROR_INVALIDDATA` pour un
-  format inconnu. Côté Kodi, le patch `0006` réserve `false` à
+  sur une requête encore chez le pilote) ; l'état CAPTURE
+  (`V4L2RequestDescriptor.capture_queued`) persiste entre les slices et
+  `VIDIOC_STREAMOFF` libère les files quand `REINIT` ne peut pas déqueuer un
+  CAPTURE mis en queue indépendamment de la requête. `select()` est réessayé
+  sur EINTR, et `v4l2_request_set_drm_descriptor()` renvoie
+  `AVERROR_INVALIDDATA` pour un format inconnu. Côté Kodi, le patch `0006`
+  réserve `false` à
   `AVERROR(EAGAIN)` dans `AddData()` : toute autre erreur consomme le paquet
   et le journal est limité à la première erreur de la rafale
   (`AVERROR_EOF`/`AVERROR_INVALIDDATA` restent consommés). Mesures et

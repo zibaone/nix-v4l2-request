@@ -71,11 +71,21 @@ Le correctif est réparti aux deux étages :
   reinit), il renvoie `AVERROR_INVALIDDATA` au lieu de `-1`, journalise une
   seule fois par contexte avec la phase en échec, et marque `ctx->failed`
   (état terminal de session, non effacé par un flush FFmpeg ; seul un nouveau
-  contexte le réinitialise). Une machine d'état suit OUTPUT, CAPTURE, la
-  requête et les déqueues : le nettoyage ne déqueue jamais deux fois, ne
-  touche pas une requête encore chez le pilote et ne fait REINIT que lorsque
-  son état le permet ; `select()` est réessayé sur `EINTR` avec le temps
-  restant ; un format DRM inconnu renvoie `AVERROR_INVALIDDATA` et non `-1`.
+  contexte le réinitialise). L'état CAPTURE survit aux slices : il est porté
+  par `V4L2RequestDescriptor.capture_queued`, positionné après le QBUF CAPTURE
+  de la première slice (indépendant de la requête, `request_fd == -1`), gardé
+  pendant les slices intermédiaires et effacé après le DQBUF de la dernière ou
+  après STREAMOFF. Le nettoyage distingue trois cas : requête jamais soumise
+  (REINIT puis `VIDIOC_STREAMOFF` des deux files via
+  `v4l2_request_stop_streaming()`, car REINIT ne libère pas le CAPTURE
+  indépendant), requête terminée (DQBUF unique des buffers tentés puis REINIT
+  puis STREAMOFF), requête encore chez le pilote (aucun DQBUF/REINIT/STREAMOFF,
+  démontage à la fermeture). `ctx->streaming` suit STREAMON/STREAMOFF ;
+  `select()` est réessayé sur `EINTR` avec le temps restant ; un format DRM
+  inconnu renvoie `AVERROR_INVALIDDATA` et non `-1`. Un `failed` terminal ne
+  garantit pas la libération immédiate des ressources si un timeout ou un
+  STREAMOFF en échec laisse la requête au pilote : la fermeture du décodeur
+  reste nécessaire.
 - **Kodi 21.3** (`0006-drmprime-adddata-no-loop.patch`) : `AddData()` réserve
   `false` à `AVERROR(EAGAIN)` (seul cas où le paquet n'est pas consommé) ;
   toute autre erreur consomme le paquet et le journal est limité à la première
@@ -85,6 +95,17 @@ Le correctif est réparti aux deux étages :
 Le contrat en cas de session abandonnée est donc : le son continue, l'image
 reste noire jusqu'au zap ou à la réouverture du décodeur, sans boucle ni
 consommation CPU anormale.
+
+Le gate synthétique `checks.<system>.v4l2-errors`
+(`pkgs/ffmpeg-v4l2request/tests/test-v4l2-request-errors.py`) extrait les
+fonctions concernées du `v4l2_request.c` patché, remplace `ioctl`/`select`/
+`close` par des mocks et injecte les transitions T0 à T14 : slices
+multiples avec `capture_queued` persistant, échecs QBUF OUTPUT/CAPTURE,
+REQUEST_QUEUE, REINIT, DQBUF OUTPUT/CAPTURE, timeout (aucun REINIT/DQBUF/
+STREAMOFF prématuré, démontage à la fermeture), `select()` interrompu par
+EINTR, `V4L2_BUF_FLAG_ERROR` final et non final, réutilisation incohérente
+d'un descripteur, fermeture puis nouvelle session. Il passe sur FFmpeg 6.1.6
+et sur le patch LibreELEC 6.0.1 (même harnais).
 
 Mesuré après le correctif : sur Orange Pi Zero 3 (sunxi64, `cedrus`, même
 paquet), `288410` (H.264) et `56655` (HEVC) ouvrent
@@ -210,6 +231,7 @@ plus qu'un cache pour une architecture abandonnée.
 | `nix build .#packages.aarch64-linux.kodi-kiosk` | construit en CI (variante consommée par l'image) |
 | gate `hwconfig` (h264 + hevc) sur aarch64 | passe : `pix_fmt=drm_prime methods=HW_DEVICE_CTX device_type=drm` |
 | gate `hwconfig` sur x86_64 | construit par le job `gate-x86_64` (runner x86 natif) |
+| gate synthétique `v4l2-errors` (T0–T14) | passe sur x86_64 ; intégré à `nix flake check` |
 | `nix flake check` (formatage inclus) | bloque la CI et protège `master` ; run ARM `50626044329` verte |
 | **gestion erreurs session V4L2** (0001 + 0006) | CI ARM verte, cache `nixelec` ; Zero 3 H.264/HEVC mesurés ; N5 partiel (voir § Gestion des erreurs de session V4L2) |
 | **décodage sur H618 réel** (`ffmpeg -hwaccel drm`, 1080p) | **mesuré** : H264 29 fps, HEVC 28, VP8 30, MPEG2 27, VP9 29 |
