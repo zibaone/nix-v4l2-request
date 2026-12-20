@@ -40,6 +40,11 @@
 #    reste le filet pour le 10 bits linéaire large. Le choix n'est plus une
 #    variable d'environnement globale, donc deux flux ne se marchent plus
 #    dessus.
+#  - garde-fou AddData (0017) : sur erreur fatale de avcodec_send_packet(),
+#    `CDVDVideoCodecDRMPRIME::AddData()` renvoyait false ; `CVideoPlayerVideo`
+#    réémettait alors le même paquet à l'infini. false est désormais réservé à
+#    `AVERROR(EAGAIN)` ; les autres erreurs consomment le paquet et le journal
+#    est limité à la première erreur de la rafale.
 #
 # Sur 21.3 + la série ffmpeg 6.0/6.1 (device_type = DRM) le comportement est
 # identique SANS le patch 0001 ; il est là pour la variante ffmpeg 7+, où le
@@ -86,6 +91,7 @@ in
       # files depuis NUM_BUFFERS ; avec 6 slots le decodeur restait limite a
       # ~35 img/s dans Kodi, alors que le CLI tient 77 img/s.
       ./patches/0016-pool-rendu-12.patch
+      ./patches/0017-drmprime-adddata-no-loop.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -253,6 +259,11 @@ in
       grep -q 'CRendererDRMPRIME::Create format=0x' \
         xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
         || { echo "0015 : le journal de Create est absent" >&2; exit 1; }
+      # Le 0017 garde false pour EAGAIN : s'il s'appliquait au mauvais endroit,
+      # la boucle de réémission du paquet pourrait revenir sans bruit.
+      grep -q 'if (m_sendPacketErrors++ == 0)' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0017 : le garde-fou AddData est absent" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
