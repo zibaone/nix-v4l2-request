@@ -122,6 +122,7 @@
         in
         {
           hwconfig = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.hwconfigTest;
+          v4l2-errors = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.v4l2RequestErrors;
           kiosk-closure = kiosk.buildEnv {
             name = "kiosk-closure";
             paths = with kiosk; [

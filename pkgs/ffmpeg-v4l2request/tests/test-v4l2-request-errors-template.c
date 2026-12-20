@@ -1,0 +1,645 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/media.h>
+#include <linux/videodev2.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+/* --- minimal FFmpeg / DRM stubs, matching the fields used by v4l2_request.c --- */
+typedef struct AVBufferRef { void *data; } AVBufferRef;
+typedef struct AVHWFramesContext { void *pool; } AVHWFramesContext;
+static void av_buffer_pool_flush(void *p) { (void)p; }
+typedef struct AVCodecInternal { void *hwaccel_priv_data; } AVCodecInternal;
+typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; } AVCodecContext;
+typedef struct AVFrame { uint8_t *data[8]; } AVFrame;
+
+typedef struct AVDRMPlaneDescriptor {
+    int object_index;
+    ptrdiff_t offset;
+    uintptr_t pitch;
+} AVDRMPlaneDescriptor;
+typedef struct AVDRMLayerDescriptor {
+    uint32_t format;
+    int nb_planes;
+    AVDRMPlaneDescriptor planes[4];
+} AVDRMLayerDescriptor;
+typedef struct AVDRMObjectDescriptor {
+    int fd;
+    uint32_t size;
+    uint64_t format_modifier;
+} AVDRMObjectDescriptor;
+typedef struct AVDRMFrameDescriptor {
+    int nb_objects;
+    AVDRMObjectDescriptor objects[4];
+    int nb_layers;
+    AVDRMLayerDescriptor layers[4];
+} AVDRMFrameDescriptor;
+
+enum AVPixelFormat {
+    AV_PIX_FMT_NONE = -1,
+    AV_PIX_FMT_NV12,
+    AV_PIX_FMT_NV16,
+    AV_PIX_FMT_P010,
+};
+
+#define AV_LOG_ERROR 16
+#define AV_LOG_DEBUG 48
+#define AVERROR(e) (-(e))
+#define AVERROR_INVALIDDATA (-1094995529)
+#define AV_INPUT_BUFFER_PADDING_SIZE 64
+#define FF_ARRAY_ELEMS(a) (sizeof(a) / sizeof((a)[0]))
+
+#define DRM_FORMAT_NV12 0x3231564e
+#define DRM_FORMAT_NV16 0x3631564e
+#define DRM_FORMAT_P010 0x30313050
+#define DRM_FORMAT_YUV420_10BIT 0x31305559
+#define DRM_FORMAT_YUV420_8BIT 0x30385559
+#define DRM_FORMAT_MOD_LINEAR 0
+#define DRM_FORMAT_MOD_ALLWINNER_TILED 0x101
+#define DRM_FORMAT_MOD_ARM_AFBC(x) (x)
+#define AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 1
+#define AFBC_FORMAT_MOD_SPARSE 2
+#define AFBC_FORMAT_MOD_SPLIT 4
+#define ARM 0x41
+static int fourcc_mod_is_vendor(uint64_t modifier, uint32_t vendor)
+{
+    (void)modifier; (void)vendor;
+    return 0;
+}
+
+typedef struct V4L2RequestBuffer {
+    int index;
+    int fd;
+    int fd_plane1;
+    uint8_t *addr;
+    uint32_t width;
+    uint32_t height;
+    uint32_t size;
+    uint32_t size_plane1;
+    uint32_t bytesperline;
+    uint32_t bytesperline_plane1;
+    uint32_t nb_planes;
+    uint32_t used;
+    uint32_t capabilities;
+    struct v4l2_buffer buffer;
+} V4L2RequestBuffer;
+
+typedef struct V4L2RequestContext {
+    int video_fd;
+    int media_fd;
+    enum v4l2_buf_type output_type;
+    struct v4l2_format format;
+    int timestamp;
+    int streaming;
+    int failed;
+    int error_logged;
+} V4L2RequestContext;
+
+typedef struct V4L2RequestDescriptor {
+    AVDRMFrameDescriptor drm;
+    int request_fd;
+    V4L2RequestBuffer output;
+    V4L2RequestBuffer capture;
+    int capture_queued;
+} V4L2RequestDescriptor;
+
+static char last_error_log[2048];
+static int log_count;
+
+static void av_log(void *avcl, int level, const char *fmt, ...)
+{
+    va_list ap;
+    (void)avcl;
+    if (level <= AV_LOG_ERROR) {
+        va_start(ap, fmt);
+        vsnprintf(last_error_log, sizeof(last_error_log), fmt, ap);
+        va_end(ap);
+        log_count++;
+    }
+}
+
+static const char *av_fourcc2str(uint32_t fourcc)
+{
+    (void)fourcc;
+    return "fourcc";
+}
+
+static int64_t av_gettime_relative(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* --- mock V4L2 / request ioctls --- */
+static int fail_qbuf_output;
+static int fail_qbuf_capture;
+static int fail_request_queue;
+static int fail_select_timeout;
+static int inject_eintr;
+static int fail_dqbuf_output;
+static int fail_dqbuf_capture;
+static int fail_reinit;
+static int fail_set_controls;
+static int fail_streamoff;
+static uint32_t dqbuf_output_flags;
+static uint32_t dqbuf_capture_flags;
+
+static int cnt_qbuf_output;
+static int cnt_qbuf_capture;
+static int cnt_request_queue;
+static int cnt_reinit;
+static int cnt_select;
+static int cnt_dqbuf_output;
+static int cnt_dqbuf_capture;
+static int cnt_streamoff_output;
+static int cnt_streamoff_capture;
+static int cnt_close;
+static int last_qbuf_capture_request_fd = -999;
+
+static void reset_mock(void)
+{
+    fail_qbuf_output = fail_qbuf_capture = fail_request_queue = 0;
+    fail_select_timeout = inject_eintr = 0;
+    fail_dqbuf_output = fail_dqbuf_capture = fail_reinit = 0;
+    fail_set_controls = fail_streamoff = 0;
+    dqbuf_output_flags = dqbuf_capture_flags = 0;
+    cnt_qbuf_output = cnt_qbuf_capture = cnt_request_queue = cnt_reinit = 0;
+    cnt_select = cnt_dqbuf_output = cnt_dqbuf_capture = 0;
+    cnt_streamoff_output = cnt_streamoff_capture = cnt_close = 0;
+    last_qbuf_capture_request_fd = -999;
+    last_error_log[0] = '\0';
+    log_count = 0;
+}
+
+static int is_output_type(enum v4l2_buf_type type)
+{
+    return type == V4L2_BUF_TYPE_VIDEO_OUTPUT ||
+           type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+}
+
+static int mock_ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    (void)fd;
+    va_start(ap, request);
+
+    switch (request) {
+    case VIDIOC_S_EXT_CTRLS:
+        va_arg(ap, struct v4l2_ext_controls *);
+        va_end(ap);
+        if (fail_set_controls) {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    case VIDIOC_QBUF: {
+        struct v4l2_buffer *b = va_arg(ap, struct v4l2_buffer *);
+        va_end(ap);
+        if (is_output_type(b->type)) {
+            cnt_qbuf_output++;
+            if (fail_qbuf_output) {
+                errno = EPERM;
+                return -1;
+            }
+        } else {
+            cnt_qbuf_capture++;
+            last_qbuf_capture_request_fd = b->request_fd;
+            if (fail_qbuf_capture) {
+                errno = EINVAL;
+                return -1;
+            }
+        }
+        return 0;
+    }
+    case VIDIOC_DQBUF: {
+        struct v4l2_buffer *b = va_arg(ap, struct v4l2_buffer *);
+        va_end(ap);
+        if (is_output_type(b->type)) {
+            cnt_dqbuf_output++;
+            if (fail_dqbuf_output) {
+                errno = EINVAL;
+                return -1;
+            }
+            b->flags = dqbuf_output_flags;
+        } else {
+            cnt_dqbuf_capture++;
+            if (fail_dqbuf_capture) {
+                errno = EINVAL;
+                return -1;
+            }
+            b->flags = dqbuf_capture_flags;
+        }
+        return 0;
+    }
+    case MEDIA_REQUEST_IOC_QUEUE:
+        va_end(ap);
+        cnt_request_queue++;
+        if (fail_request_queue) {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    case MEDIA_REQUEST_IOC_REINIT:
+        va_end(ap);
+        cnt_reinit++;
+        if (fail_reinit) {
+            errno = EBUSY;
+            return -1;
+        }
+        return 0;
+    case VIDIOC_STREAMOFF: {
+        enum v4l2_buf_type *type = va_arg(ap, enum v4l2_buf_type *);
+        va_end(ap);
+        if (type && is_output_type(*type))
+            cnt_streamoff_output++;
+        else
+            cnt_streamoff_capture++;
+        if (fail_streamoff) {
+            errno = EPERM;
+            return -1;
+        }
+        return 0;
+    }
+    default:
+        va_end(ap);
+        return 0;
+    }
+}
+
+static int mock_select(int nfds, fd_set *readfds, fd_set *writefds,
+                       fd_set *exceptfds, struct timeval *timeout)
+{
+    (void)nfds; (void)readfds; (void)writefds; (void)exceptfds; (void)timeout;
+    cnt_select++;
+    if (fail_select_timeout)
+        return 0;
+    if (inject_eintr > 0) {
+        inject_eintr--;
+        errno = EINTR;
+        return -1;
+    }
+    return 1;
+}
+
+static int mock_close(int fd)
+{
+    (void)fd;
+    cnt_close++;
+    return 0;
+}
+
+#define ioctl mock_ioctl
+#define select mock_select
+#define close mock_close
+
+/* --- code extracted verbatim from libavcodec/v4l2_request.c --- */
+/*__EXTRACTED__*/
+
+/* --- test fixtures --- */
+typedef struct Fixture {
+    AVCodecContext avctx;
+    AVCodecInternal internal;
+    V4L2RequestContext ctx;
+    V4L2RequestDescriptor req;
+    AVFrame frame;
+    uint8_t outbuf[1024];
+} Fixture;
+
+static void fixture_init(Fixture *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->avctx.internal = &f->internal;
+    f->internal.hwaccel_priv_data = &f->ctx;
+    f->ctx.video_fd = 10;
+    f->ctx.media_fd = 11;
+    f->ctx.output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+    f->ctx.streaming = 1;
+    f->ctx.format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    f->ctx.format.fmt.pix.width = 64;
+    f->ctx.format.fmt.pix.height = 64;
+    f->ctx.format.fmt.pix.pixelformat = V4L2_PIX_FMT_NV12;
+    f->ctx.format.fmt.pix.bytesperline = 64;
+    f->ctx.format.fmt.pix.sizeimage = 1024;
+    f->req.request_fd = 12;
+    f->req.output.fd = -1;
+    f->req.output.index = 0;
+    f->req.output.size = sizeof(f->outbuf);
+    f->req.output.addr = f->outbuf;
+    f->req.output.used = 0;
+    f->req.output.buffer.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+    f->req.output.buffer.memory = V4L2_MEMORY_MMAP;
+    f->req.capture.fd = 13;
+    f->req.capture.fd_plane1 = -1;
+    f->req.capture.index = 1;
+    f->req.capture.size = 1024;
+    f->req.capture.nb_planes = 1;
+    f->req.capture.buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    f->req.capture.buffer.memory = V4L2_MEMORY_MMAP;
+    f->req.capture_queued = 0;
+    f->frame.data[0] = (uint8_t *)&f->req;
+}
+
+static int call_decode(Fixture *f, int first, int last)
+{
+    return v4l2_request_queue_decode(&f->avctx, &f->frame, NULL, 0, first, last);
+}
+
+static void between_slices(Fixture *f)
+{
+    memset(&f->req.drm, 0, sizeof(f->req.drm));
+    f->req.output.used = 0;
+}
+
+static int failures;
+static const char *cur_test;
+
+#define CHECK(cond, ...) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s: ", cur_test); \
+        fprintf(stderr, __VA_ARGS__); \
+        fprintf(stderr, "\n"); \
+        failures++; \
+    } \
+} while (0)
+
+static void test_t0_multislice(Fixture *f)
+{
+    cur_test = "T0 multislice";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 1, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_request_queue == 1 && cnt_reinit == 1, "queue=%d reinit=%d", cnt_request_queue, cnt_reinit);
+    CHECK(f->req.capture_queued == 1, "capture_queued=%d after first slice", f->req.capture_queued);
+    CHECK(last_qbuf_capture_request_fd == -1, "capture QBUF request_fd=%d", last_qbuf_capture_request_fd);
+    between_slices(f); reset_mock();
+    CHECK(call_decode(f, 0, 0) == 0, "intermediate slice failed");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "intermediate re-queued CAPTURE (out=%d cap=%d)", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 0, "intermediate dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(f->req.capture_queued == 1, "capture_queued=%d after intermediate slice", f->req.capture_queued);
+    between_slices(f); reset_mock();
+    CHECK(call_decode(f, 0, 1) == 0, "last slice failed");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "last slice out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "last dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "last cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0, "capture_queued=%d after last slice", f->req.capture_queued);
+    CHECK(f->ctx.failed == 0 && f->ctx.streaming == 1, "ctx failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t1_qbuf_output_fail(Fixture *f)
+{
+    cur_test = "T1 QBUF OUTPUT fails first slice";
+    fixture_init(f); reset_mock();
+    fail_qbuf_output = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t2_qbuf_capture_fail(Fixture *f)
+{
+    cur_test = "T2 QBUF CAPTURE fails";
+    fixture_init(f); reset_mock();
+    fail_qbuf_capture = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 1, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "ghost capture state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t3_request_queue_fail(Fixture *f)
+{
+    cur_test = "T3 REQUEST_QUEUE fails after QBUF CAPTURE";
+    fixture_init(f); reset_mock();
+    fail_request_queue = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 1 && cnt_request_queue == 1,
+          "counts out=%d cap=%d req=%d", cnt_qbuf_output, cnt_qbuf_capture, cnt_request_queue);
+    CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "unexpected dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t4_dqbuf_output_fail_last(Fixture *f)
+{
+    cur_test = "T4 DQBUF OUTPUT fails last slice";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    CHECK(f->req.capture_queued == 1, "capture not queued after first slice");
+    between_slices(f); reset_mock();
+    fail_dqbuf_output = 1;
+    CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "capture not recovered (dq out=%d cap=%d)", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t5_dqbuf_capture_fail(Fixture *f)
+{
+    cur_test = "T5 DQBUF CAPTURE fails";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    between_slices(f); reset_mock();
+    fail_dqbuf_capture = 1;
+    CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "double DQBUF (out=%d cap=%d)", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+}
+
+static void test_t6_timeout_and_close(Fixture *f)
+{
+    cur_test = "T6/T8 timeout then close";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    between_slices(f); reset_mock();
+    fail_select_timeout = 1;
+    CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "premature DQBUF out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 0, "premature REINIT (%d)", cnt_reinit);
+    CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "premature STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 1, "driver-owned capture state lost (%d)", f->req.capture_queued);
+    CHECK(f->ctx.failed == 1 && f->ctx.streaming == 1, "failed=%d streaming=%d", f->ctx.failed, f->ctx.streaming);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "close STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+    CHECK(f->ctx.streaming == 0, "streaming=%d after close", f->ctx.streaming);
+}
+
+static void test_t7_intermediate_error(Fixture *f)
+{
+    cur_test = "T7 intermediate slice error";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    between_slices(f); reset_mock();
+    fail_request_queue = 1;
+    CHECK(call_decode(f, 0, 0) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 1 && cnt_qbuf_capture == 0, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_dqbuf_output == 0 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    reset_mock();
+    CHECK(call_decode(f, 0, 1) == AVERROR_INVALIDDATA, "terminal context did not fast-fail");
+    CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0 && cnt_dqbuf_output == 0 &&
+          cnt_dqbuf_capture == 0 && cnt_reinit == 0 && cnt_request_queue == 0 &&
+          cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "ioctl after terminal failure");
+}
+
+static void test_t8_close_after_stopped_error(Fixture *f)
+{
+    cur_test = "T8 close after already-stopped error";
+    fixture_init(f); reset_mock();
+    fail_qbuf_output = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(f->ctx.streaming == 0, "streaming=%d", f->ctx.streaming);
+    reset_mock();
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0, "uninit failed");
+    CHECK(cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "duplicate STREAMOFF %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(cnt_close == 2, "close count=%d", cnt_close);
+}
+
+static void test_t9_new_session(Fixture *f)
+{
+    cur_test = "T9 new session after close";
+    fixture_init(f); reset_mock();
+    CHECK(call_decode(f, 1, 0) == 0, "first slice failed");
+    between_slices(f);
+    CHECK(call_decode(f, 0, 1) == 0, "last slice failed");
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 0, "state cap=%d failed=%d",
+          f->req.capture_queued, f->ctx.failed);
+}
+
+static void test_t10_inconsistent_reuse(Fixture *f)
+{
+    cur_test = "T10 descriptor reused with CAPTURE queued";
+    fixture_init(f); reset_mock();
+    f->req.capture_queued = 1;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0 && cnt_dqbuf_output == 0 &&
+          cnt_dqbuf_capture == 0 && cnt_reinit == 0,
+          "ioctl on inconsistent descriptor qbuf=%d/%d dqbuf=%d/%d reinit=%d",
+          cnt_qbuf_output, cnt_qbuf_capture, cnt_dqbuf_output, cnt_dqbuf_capture, cnt_reinit);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "streamoff %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(strstr(last_error_log, "phase=capture_state") != NULL, "log: %s", last_error_log);
+}
+
+static void test_t11_buffer_error_final(Fixture *f)
+{
+    cur_test = "T11 V4L2_BUF_FLAG_ERROR final slice";
+    fixture_init(f); reset_mock();
+    dqbuf_output_flags = V4L2_BUF_FLAG_ERROR;
+    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 1, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 0 && cnt_streamoff_capture == 0,
+          "reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0, "capture_queued=%d", f->req.capture_queued);
+    CHECK(f->ctx.failed == 0 && f->ctx.error_logged == 1, "failed=%d logged=%d", f->ctx.failed, f->ctx.error_logged);
+    CHECK(strstr(last_error_log, "phase=buffer_error") != NULL, "log: %s", last_error_log);
+    reset_mock(); between_slices(f);
+    CHECK(call_decode(f, 1, 1) == 0, "request not reusable after dropped frame");
+}
+
+static void test_t12_buffer_error_nonfinal(Fixture *f)
+{
+    cur_test = "T12 V4L2_BUF_FLAG_ERROR non-final slice";
+    fixture_init(f); reset_mock();
+    dqbuf_output_flags = V4L2_BUF_FLAG_ERROR;
+    CHECK(call_decode(f, 1, 0) == AVERROR_INVALIDDATA, "return not INVALIDDATA");
+    CHECK(cnt_dqbuf_output == 1 && cnt_dqbuf_capture == 0, "dqbuf out=%d cap=%d", cnt_dqbuf_output, cnt_dqbuf_capture);
+    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "streamoff %d/%d", cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1 && f->ctx.streaming == 0,
+          "state cap=%d failed=%d streaming=%d", f->req.capture_queued, f->ctx.failed, f->ctx.streaming);
+    CHECK(strstr(last_error_log, "phase=buffer_error") != NULL, "log: %s", last_error_log);
+}
+
+static void test_t13_set_controls_error(Fixture *f)
+{
+    struct v4l2_ext_control ctrl = { .id = V4L2_CID_STATELESS_H264_DECODE_MODE };
+    cur_test = "T13 S_EXT_CTRLS fails";
+    fixture_init(f); reset_mock();
+    fail_set_controls = 1;
+    CHECK(v4l2_request_queue_decode(&f->avctx, &f->frame, &ctrl, 1, 1, 1) == AVERROR_INVALIDDATA,
+          "return not INVALIDDATA");
+    CHECK(cnt_qbuf_output == 0 && cnt_qbuf_capture == 0, "qbuf out=%d cap=%d", cnt_qbuf_output, cnt_qbuf_capture);
+    CHECK(cnt_reinit == 1 && cnt_streamoff_output == 1 && cnt_streamoff_capture == 1,
+          "cleanup reinit=%d streamoff=%d/%d", cnt_reinit, cnt_streamoff_output, cnt_streamoff_capture);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 1, "state cap=%d failed=%d",
+          f->req.capture_queued, f->ctx.failed);
+}
+
+static void test_t14_eintr_retry(Fixture *f)
+{
+    cur_test = "T14 select EINTR retry";
+    fixture_init(f); reset_mock();
+    inject_eintr = 1;
+    CHECK(call_decode(f, 1, 1) == 0, "EINTR not retried");
+    CHECK(cnt_select == 2, "select count=%d", cnt_select);
+    CHECK(f->req.capture_queued == 0 && f->ctx.failed == 0, "state cap=%d failed=%d",
+          f->req.capture_queued, f->ctx.failed);
+}
+
+int main(void)
+{
+    Fixture f;
+
+    test_t0_multislice(&f);
+    test_t1_qbuf_output_fail(&f);
+    test_t2_qbuf_capture_fail(&f);
+    test_t3_request_queue_fail(&f);
+    test_t4_dqbuf_output_fail_last(&f);
+    test_t5_dqbuf_capture_fail(&f);
+    test_t6_timeout_and_close(&f);
+    test_t7_intermediate_error(&f);
+    test_t8_close_after_stopped_error(&f);
+    test_t9_new_session(&f);
+    test_t10_inconsistent_reuse(&f);
+    test_t11_buffer_error_final(&f);
+    test_t12_buffer_error_nonfinal(&f);
+    test_t13_set_controls_error(&f);
+    test_t14_eintr_retry(&f);
+
+    if (failures) {
+        fprintf(stderr, "%d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("OK: T0-T14 synthetic error-state tests passed\n");
+    return 0;
+}

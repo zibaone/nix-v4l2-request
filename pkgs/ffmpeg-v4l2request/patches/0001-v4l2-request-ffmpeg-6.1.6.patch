@@ -45,11 +45,21 @@ libavcodec/v4l2_request.{c,h} :
     AVERROR(EPERM) une fois remonté par AVCodec), avec un journal unique par
     contexte identifiant la phase ; le contexte est marqué `failed` (état
     terminal de la session, non effacé par un flush FFmpeg ; seul un nouveau
-    contexte `ff_v4l2_request_init()` le réinitialise) ;
+    contexte `ff_v4l2_request_init()` le réinitialise). `failed` ne garantit
+    pas la libération immédiate des ressources : un timeout laisse la requête
+    au pilote jusqu'à la fermeture du décodeur ;
+  - l'état CAPTURE survit aux appels de découpage en slices : il est porté par
+    `V4L2RequestDescriptor.capture_queued` (positionné après le QBUF CAPTURE
+    de la première slice, conservé pendant les slices intermédiaires, effacé
+    après le DQBUF CAPTURE de la dernière ou après STREAMOFF) ;
   - la machine d'état suit OUTPUT/CAPTURE/requête/déqueues : le nettoyage
     d'erreur ne déqueue jamais deux fois, ne touche pas une requête encore
     en cours chez le pilote, et réinitialise la requête seulement quand son
-    état le permet ; `select()` est réessayé sur EINTR avec le temps restant ;
+    état le permet. Une requête jamais soumise est réinitialisée par REINIT,
+    mais CAPTURE est mis en queue indépendamment (`request_fd == -1`) et
+    REINIT ne le libère pas : `v4l2_request_stop_streaming()` émet STREAMOFF
+    sur les deux queues et `ctx->streaming` suit STREAMON/STREAMOFF ;
+  - `select()` est réessayé sur EINTR avec le temps restant ;
   - `v4l2_request_set_drm_descriptor()` renvoie AVERROR_INVALIDDATA (et non
     -1) pour un format de capture inconnu.
 
@@ -458,10 +468,10 @@ index e3a67ac..6357d6d 100644
                      },
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 new file mode 100644
-index 0000000..db5ba18
+index 0000000..5020cbc
 --- /dev/null
 +++ b/libavcodec/v4l2_request.c
-@@ -0,0 +1,1217 @@
+@@ -0,0 +1,1312 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -654,6 +664,41 @@ index 0000000..db5ba18
 +    return 0;
 +}
 +
++static int v4l2_request_stop_streaming(AVCodecContext *avctx, V4L2RequestContext *ctx, int log_level)
++{
++    int ret = 0;
++    int err;
++
++    if (!ctx->streaming || ctx->video_fd < 0)
++        return 0;
++
++    /*
++     * VIDIOC_STREAMOFF drops all buffers queued on both queues, including a
++     * CAPTURE buffer queued independently of a media request (request_fd
++     * == -1). MEDIA_REQUEST_IOC_REINIT only affects buffers attached to the
++     * request object, so it cannot release that CAPTURE buffer.
++     */
++    err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
++    if (err < 0) {
++        av_log(avctx, log_level, "%s: output stream off failed, %s (%d)\n",
++               __func__, strerror(errno), errno);
++        ret = AVERROR(errno);
++    }
++
++    err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
++    if (err < 0) {
++        av_log(avctx, log_level, "%s: capture stream off failed, %s (%d)\n",
++               __func__, strerror(errno), errno);
++        if (!ret)
++            ret = AVERROR(errno);
++    }
++
++    if (!ret)
++        ctx->streaming = 0;
++
++    return ret;
++}
++
 +static const struct {
 +    uint32_t pixelformat;
 +    enum AVPixelFormat sw_format;
@@ -750,7 +795,6 @@ index 0000000..db5ba18
 +    const char *buf_name;
 +    int fail_errno = 0;
 +    int output_queued = 0;
-+    int capture_queued = 0;
 +    int request_queued = 0;
 +    int request_completed = 0;
 +    int output_dequeued = 0;
@@ -763,8 +807,26 @@ index 0000000..db5ba18
 +    if (ctx->failed)
 +        return AVERROR_INVALIDDATA;
 +
-+    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d\n", __func__,
-+           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice);
++    /*
++     * CAPTURE is queued on the first slice and stays queued across the
++     * intermediate slices; the last slice dequeues it. Refuse to reuse a
++     * descriptor whose persistent CAPTURE state does not match the slice.
++     */
++    if (first_slice == !!req->capture_queued) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=capture_state first_slice=%d with capture_queued=%d for request %d; failing decode\n",
++                   __func__, first_slice, req->capture_queued, req->request_fd);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++            req->capture_queued = 0;
++        return AVERROR_INVALIDDATA;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d capture_queued=%d\n", __func__,
++           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice, req->capture_queued);
 +
 +    ret = v4l2_request_set_controls(ctx, req->request_fd, control, count);
 +    if (ret < 0) {
@@ -790,7 +852,7 @@ index 0000000..db5ba18
 +            fail_errno = errno;
 +            goto fail;
 +        }
-+        capture_queued = 1;
++        req->capture_queued = 1;
 +    }
 +
 +    // 4. queue request and wait
@@ -849,6 +911,7 @@ index 0000000..db5ba18
 +            goto fail;
 +        }
 +        capture_dequeued = 1;
++        req->capture_queued = 0;
 +    }
 +
 +    /*
@@ -860,20 +923,41 @@ index 0000000..db5ba18
 +    if ((req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ||
 +        (last_slice && (req->capture.buffer.flags & V4L2_BUF_FLAG_ERROR))) {
 +        buf_name = (req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ? "output" : "capture";
++
++        /*
++         * On a non-final slice CAPTURE is still queued with
++         * V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF and was not dequeued; the frame
++         * cannot complete. Stop streaming to release the CAPTURE queue and
++         * make the context terminal.
++         */
++        if (!last_slice) {
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer on non-final slice; failing decode\n",
++                       __func__, buf_name);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++                req->capture_queued = 0;
++            return AVERROR_INVALIDDATA;
++        }
++
 +        /* Keep the request reusable if the driver did not abort the session. */
 +        ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
 +        if (ret < 0) {
 +            err = errno;
-+
 +            if (!ctx->error_logged) {
 +                av_log(avctx, AV_LOG_ERROR,
-+                       "%s: phase=request_reinit failed after V4L2_BUF_FLAG_ERROR on %s buffer for request %d, %s (%d); failing decode\n",
++                       "%s: phase=request_reinit failed after phase=buffer_error on %s buffer for request %d, %s (%d); failing decode\n",
 +                       __func__, buf_name, req->request_fd, strerror(err), err);
 +                ctx->error_logged = 1;
 +            }
 +            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
 +        } else if (!ctx->error_logged) {
-+            av_log(avctx, AV_LOG_ERROR, "%s: V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
 +                   __func__, buf_name);
 +            ctx->error_logged = 1;
 +        }
@@ -883,20 +967,23 @@ index 0000000..db5ba18
 +    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
 +    if (ret < 0) {
 +        err = errno;
-+
 +        if (!ctx->error_logged) {
 +            av_log(avctx, AV_LOG_ERROR, "%s: phase=request_reinit failed for request %d, %s (%d); failing decode\n",
 +                   __func__, req->request_fd, strerror(err), err);
 +            ctx->error_logged = 1;
 +        }
 +        ctx->failed = 1;
++        if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++            req->capture_queued = 0;
 +        return AVERROR_INVALIDDATA;
 +    }
 +
 +    if (last_slice) {
 +        ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
-+        if (ret < 0)
++        if (ret < 0) {
 +            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        }
 +        return ret;
 +    }
 +
@@ -915,11 +1002,21 @@ index 0000000..db5ba18
 +        ctx->error_logged = 1;
 +    }
 +
++    if (request_queued && !request_completed) {
++        /*
++         * The driver still owns the request. Do not DQBUF or REINIT it, and
++         * leave the queues untouched: teardown is deferred to decoder
++         * close/reopen (STREAMOFF in ff_v4l2_request_uninit()).
++         */
++        return AVERROR_INVALIDDATA;
++    }
++
 +    if (!request_queued) {
 +        /*
-+         * The request was never submitted. Buffers may already be attached
-+         * to the request object (QBUF with request_fd), so reinitialise it
-+         * to release them without issuing any DQBUF.
++         * The request was never submitted. REINIT releases controls and
++         * OUTPUT attached to the request object; it does not dequeue a
++         * CAPTURE buffer queued independently with request_fd == -1 (for
++         * example by an earlier slice). STREAMOFF below releases both queues.
 +         */
 +        if (req->request_fd >= 0) {
 +            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
@@ -927,10 +1024,12 @@ index 0000000..db5ba18
 +                av_log(avctx, AV_LOG_DEBUG, "%s: phase=request_reinit cleanup failed for request %d, %s (%d)\n",
 +                       __func__, req->request_fd, strerror(errno), errno);
 +        }
-+    } else if (request_completed) {
++    } else {
 +        /*
-+         * Only dequeue buffers that were queued and not already attempted;
-+         * never retry the DQBUF that just failed.
++         * The request completed. Only dequeue buffers that were queued and
++         * not already attempted; never retry the DQBUF that just failed.
++         * CAPTURE state is stored in the descriptor and persists across
++         * slices, so a failure on the last slice still sees it queued.
 +         */
 +        if (output_queued && !output_dequeued && !output_dequeue_failed) {
 +            ret = v4l2_request_dequeue_buffer(ctx, &req->output);
@@ -940,13 +1039,15 @@ index 0000000..db5ba18
 +            else
 +                output_dequeued = 1;
 +        }
-+        if (last_slice && capture_queued && !capture_dequeued && !capture_dequeue_failed) {
++        if (last_slice && req->capture_queued && !capture_dequeued && !capture_dequeue_failed) {
 +            ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
 +            if (ret < 0)
 +                av_log(avctx, AV_LOG_DEBUG, "%s: phase=dqbuf_capture cleanup failed for request %d, %s (%d)\n",
 +                       __func__, req->request_fd, strerror(errno), errno);
-+            else
++            else {
 +                capture_dequeued = 1;
++                req->capture_queued = 0;
++            }
 +        }
 +        if (req->request_fd >= 0) {
 +            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
@@ -955,13 +1056,18 @@ index 0000000..db5ba18
 +                       __func__, req->request_fd, strerror(errno), errno);
 +        }
 +    }
++
 +    /*
-+     * If the request was queued but did not complete (select timeout/error),
-+     * the driver still owns it. Do not issue further DQBUF/REINIT ioctls:
-+     * the context is terminal and the decoder close/reopen tears it down.
++     * Release any buffer still queued (in particular CAPTURE queued without
++     * a request_fd or held across slices) and make the terminal state
++     * effective now instead of only at decoder close.
 +     */
++    if (!v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG))
++        req->capture_queued = 0;
++
 +    return AVERROR_INVALIDDATA;
 +}
++
 +
 +int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
 +{
@@ -1247,6 +1353,11 @@ index 0000000..db5ba18
 +        ret = AVERROR(EINVAL);
 +        goto fail;
 +    }
++    /*
++     * From here on ff_v4l2_request_uninit() must stop the queues, even if
++     * the capture STREAMON below fails.
++     */
++    ctx->streaming = 1;
 +
 +    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->format.type);
 +    if (ret < 0) {
@@ -1372,6 +1483,7 @@ index 0000000..db5ba18
 +    ctx->video_fd = -1;
 +    ctx->failed = 0;
 +    ctx->error_logged = 0;
++    ctx->streaming = 0;
 +
 +    udev = udev_new();
 +    if (!udev) {
@@ -1422,19 +1534,11 @@ index 0000000..db5ba18
 +int ff_v4l2_request_uninit(AVCodecContext *avctx)
 +{
 +    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-+    int ret;
 +
 +    av_log(ctx, AV_LOG_DEBUG, "%s: avctx=%p\n", __func__, avctx);
 +
-+    if (ctx->video_fd >= 0) {
-+        ret = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
-+        if (ret < 0)
-+            av_log(avctx, AV_LOG_ERROR, "%s: output stream off failed, %s (%d)\n", __func__, strerror(errno), errno);
-+
-+        ret = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
-+        if (ret < 0)
-+            av_log(avctx, AV_LOG_ERROR, "%s: capture stream off failed, %s (%d)\n", __func__, strerror(errno), errno);
-+    }
++    if (ctx->video_fd >= 0)
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_ERROR);
 +
 +    if (avctx->hw_frames_ctx) {
 +        AVHWFramesContext *hwfc = (AVHWFramesContext*)avctx->hw_frames_ctx->data;
@@ -1593,6 +1697,7 @@ index 0000000..db5ba18
 +    req->request_fd = -1;
 +    req->output.fd = -1;
 +    req->capture.fd = -1;
++    req->capture_queued = 0;
 +
 +    ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
 +    if (ret < 0) {
@@ -1681,10 +1786,10 @@ index 0000000..db5ba18
 +}
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
 new file mode 100644
-index 0000000..4de46ab
+index 0000000..062276d
 --- /dev/null
 +++ b/libavcodec/v4l2_request.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,101 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -1719,6 +1824,12 @@ index 0000000..4de46ab
 +    struct v4l2_format format;
 +    int timestamp;
 +    /*
++     * Set once STREAMON has succeeded on the V4L2 queues and cleared once
++     * STREAMOFF has been issued. Used to release buffers queued outside the
++     * media request (CAPTURE with request_fd == -1) on decode errors.
++     */
++    int streaming;
++    /*
 +     * Set when a V4L2 ioctl fails or the request cannot be cleaned up.
 +     * The context is terminal for its lifetime: an FFmpeg flush does not
 +     * reset the V4L2 queues, so only a new decoder context
@@ -1747,6 +1858,12 @@ index 0000000..4de46ab
 +    int request_fd;
 +    V4L2RequestBuffer output;
 +    V4L2RequestBuffer capture;
++    /*
++     * CAPTURE is queued once on the first slice without a request_fd and
++     * stays queued across slices until the last slice is dequeued. This
++     * state belongs to the descriptor, not to a single queue_decode() call.
++     */
++    int capture_queued;
 +} V4L2RequestDescriptor;
 +
 +uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame);
