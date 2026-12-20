@@ -310,7 +310,10 @@ de vie des fences, et le chemin de récupération.
 - **Amlogic / `meson-amvdec`** : les patches VPU 0119–0123 n'ajoutent aucun
   mécanisme `dma_resv` / `IMPORT_SYNC_FILE` équivalent. Ne pas appliquer le
   patch 0005 tel quel sur cette famille ; définir une politique propre ou
-  conserver un chemin de restitution sûr spécifique.
+  conserver un chemin de restitution sûr spécifique. La compression vidéo
+  Amlogic (`AM21B/AM21C`, `DRM_FORMAT_MOD_AMLOGIC_FBC`) est distincte de
+  l'AFBC ARM graphique (`meson_osd_afbcd`, GXM/G12A) et n'est pas encore
+  transportée ici : aucun `AM21C` ni modifier Amlogic dans ce dépôt.
 - Ce que l'on peut partager : identité plateforme, capacités annoncées,
   description des objets DRM PRIME, état du décodage, remontée d'erreurs et
   diagnostic. Les mécanismes de synchronisation restent propres à chaque
@@ -332,3 +335,12 @@ Un import de fence réussi dans les logs n'est pas la preuve que le GPU a fini
 sa lecture au moment de la réécriture. La campagne A doit mesurer : GPU lent,
 fence non signalée, fence en erreur, import partiel, timeout, arrêt Kodi puis
 reprise — sur H618 puis sur N5.
+
+### 13.6 Contrat commun de buffers compressés (orientation, non implémenté)
+
+Les deux familles peuvent partager un contrat de transport sans partager leur
+mécanisme : identité du producteur, modifier et layout déclarés, objets
+DMA-BUF, état de synchronisation, erreurs et diagnostic. Les backends restent
+propres : Allwinner AFBC/DE33/FBD d'un côté, Amlogic AMFBC/VD1 de l'autre.
+Ce contrat ne doit pas être lu comme une équivalence de garanties : aucune
+mesure matérielle AMFBC n'existe encore sur la N5.
