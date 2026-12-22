@@ -76,6 +76,7 @@ in
       ./patches/0009-drmprime-preferer-plan-natif.patch
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
+      ./patches/0012-gbm-gui-blocking-fence.patch
       ./patches/0013-drmprime-afbc-mode-par-flux.patch
       # 0015 : le renderer DRMPRIME natif ne doit pas epinger le buffer
       # affiche. Sans 0011 le flip n'etait pas attendu ; avec 0011 la fence de
