@@ -1,0 +1,86 @@
+--- a/libavcodec/v4l2_request.h
++++ b/libavcodec/v4l2_request.h
+@@ -31,6 +31,12 @@
+     enum v4l2_buf_type output_type;
+     struct v4l2_format format;
+     int timestamp;
++    uint32_t afbc_sel_pixelformat;
++    int afbc_sel_width;
++    int afbc_sel_height;
++    int afbc_picture_top;
++    int afbc_surface_h;
++    int afbc_selection_valid;
+ } V4L2RequestContext;
+ 
+ typedef struct V4L2RequestBuffer {
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -344,14 +344,49 @@
+         .type = ctx->format.type,
+         .target = V4L2_SEL_TGT_COMPOSE,
+     };
+-
+-    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0)
+-        *top = sel.r.top > 0 ? sel.r.top : 0;
++    uint32_t pixelformat = V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type) ?
++                           ctx->format.fmt.pix_mp.pixelformat :
++                           ctx->format.fmt.pix.pixelformat;
++    int capture_w = V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type) ?
++                    ctx->format.fmt.pix_mp.width :
++                    ctx->format.fmt.pix.width;
++    int capture_h = V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type) ?
++                    ctx->format.fmt.pix_mp.height :
++                    ctx->format.fmt.pix.height;
++    int got_compose = 0;
++    int surface_h = *bounds_h;
++
++    if (ctx->afbc_selection_valid &&
++        ctx->afbc_sel_pixelformat == pixelformat &&
++        ctx->afbc_sel_width == capture_w &&
++        ctx->afbc_sel_height == capture_h) {
++        *top = ctx->afbc_picture_top;
++        *bounds_h = ctx->afbc_surface_h;
++        return;
++    }
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0) {
++        ctx->afbc_picture_top = sel.r.top > 0 ? sel.r.top : 0;
++        got_compose = 1;
++    } else {
++        ctx->afbc_picture_top = 0;
++    }
+ 
+     sel.target = V4L2_SEL_TGT_COMPOSE_BOUNDS;
+     if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0 &&
+-        sel.r.height > (unsigned int)*bounds_h)
+-        *bounds_h = sel.r.height;
++        sel.r.height > (unsigned int)surface_h)
++        surface_h = sel.r.height;
++    ctx->afbc_surface_h = surface_h;
++
++    if (got_compose) {
++        ctx->afbc_sel_pixelformat = pixelformat;
++        ctx->afbc_sel_width = capture_w;
++        ctx->afbc_sel_height = capture_h;
++        ctx->afbc_selection_valid = 1;
++    }
++
++    *top = ctx->afbc_picture_top;
++    *bounds_h = ctx->afbc_surface_h;
+ }
+ 
+ static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame)
+@@ -626,7 +661,12 @@
+         format.fmt.pix.sizeimage = buffersize;
+     }
+ 
+-    return ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
++    int ret = ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
++
++    if (ret >= 0)
++        ctx->afbc_selection_valid = 0;
++
++    return ret;
+ }
+ 
+ static int v4l2_request_get_capture_format(V4L2RequestContext *ctx, uint32_t *pixelformat)

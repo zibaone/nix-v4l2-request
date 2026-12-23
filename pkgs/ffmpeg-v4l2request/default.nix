@@ -105,6 +105,11 @@ let
       # recadre ainsi SRC_Y/SRC_H sur la vraie image et construit le FB sur la
       # surface ecrite ; sans selection, le comportement 0008 reste.
       ./patches/0010-v4l2-request-afbc-compose.patch
+      # 0011 : mettre en cache la selection COMPOSE/BOUNDS par format de
+      # capture. Le ioctl VIDIOC_G_SELECTION etait relu a chaque trame et
+      # pouvait renvoyer 0++ intermittemment, d'ou une alternance de crop_top
+      # 4/0 et de hauteur de surface sur un meme flux HEVC AFBC.
+      ./patches/0011-v4l2-request-cache-afbc-selection.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [
