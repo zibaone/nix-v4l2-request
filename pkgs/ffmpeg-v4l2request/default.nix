@@ -110,6 +110,10 @@ let
       # pouvait renvoyer 0++ intermittemment, d'ou une alternance de crop_top
       # 4/0 et de hauteur de surface sur un meme flux HEVC AFBC.
       ./patches/0011-v4l2-request-cache-afbc-selection.patch
+      # 0012 : A/B geometrie constante crop_top=4 pour isoler l'alternance
+      # 4/0 observee sur un meme flux HEVC AFBC (0 selected = corruption
+      # ou selection instable). A retirer si l'A/B ne montre aucun gain.
+      ./patches/0012-v4l2-request-afbc-constant-top.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [

@@ -1,0 +1,17 @@
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -388,6 +388,14 @@
+ 
+     surface_h = capture_h;
+     v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
++
++    /* A/B : geometrie constante pour isoler l'alternance de crop_top 4/0
++     * observee sur un meme flux HEVC AFBC. Le noyau place l'image 4 lignes
++     * plus bas ; on force crop_top=4 et une surface d'au moins capture_h+4.
++     */
++    picture_top = 4;
++    if (surface_h < capture_h + picture_top)
++        surface_h = capture_h + picture_top;
+ 
+     if (!v4l2_request_afbc_geometry(capture_w, surface_h,
+                                     avctx->width, avctx->height, &geo))
