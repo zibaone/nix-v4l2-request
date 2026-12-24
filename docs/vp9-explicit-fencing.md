@@ -344,3 +344,13 @@ DMA-BUF, état de synchronisation, erreurs et diagnostic. Les backends restent
 propres : Allwinner AFBC/DE33/FBD d'un côté, Amlogic AMFBC/VD1 de l'autre.
 Ce contrat ne doit pas être lu comme une équivalence de garanties : aucune
 mesure matérielle AMFBC n'existe encore sur la N5.
+
+### 13.7 Fusion du correctif EPERM — à faire (2026-12-23)
+
+**Pas de PR pour le moment ; correctif non fusionné dans la lignée H618.**
+La branche `zibaone/nix-v4l2-request:fix/eperm-drmprime-erreurs` (`32b69b8`,
+18 commits uniques / 54 de retard sur `feat/h618-afbc-kodi`) et les forks
+`zibaone/xbmc` (`636f16e`) / `zibaone/LibreELEC.tv` (`1589ad1`) sont poussés
+sans PR ouverte. À faire : rapatriement sélectif `errno` + harnais T0–T22
+sans réintroduire les six patchs H618 supprimés par cette branche, après
+stabilisation et verdict visuel. Référentiel : `HavenOS/docs/DECISIONS.md` §G.
