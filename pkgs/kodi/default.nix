@@ -82,6 +82,9 @@ in
       ./patches/0010-drmprime-10bits-large-vers-gles.patch
       ./patches/0011-drmprime-fence-de-flip.patch
       ./patches/0012-gbm-gui-blocking-fence.patch
+      # 0012 (videoplayer) : ne pas journaliser de faux timeout quand
+      # m_bAbortOutput a avorte l'attente (zapping / flush).
+      ./patches/0012-videoplayer-no-false-timeout-on-abort.patch
       ./patches/0013-drmprime-afbc-mode-par-flux.patch
       # 0015 : le renderer DRMPRIME natif ne doit pas epinger le buffer
       # affiche. Sans 0011 le flip n'etait pas attendu ; avec 0011 la fence de
@@ -264,6 +267,20 @@ in
       grep -q 'if (m_sendPacketErrors++ == 0)' \
         xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
         || { echo "0017 : le garde-fou AddData est absent" >&2; exit 1; }
+
+      # Le 0012 (videoplayer) ajoute !m_bAbortOutput a la condition de log :
+      # sans lui, chaque avortement d'attente au zapping journalise un faux
+      # "timeout waiting for buffer".
+      grep -q 'if (m_speed != DVD_PLAYSPEED_PAUSE && !m_bAbortOutput)' \
+        xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp \
+        || { echo "0012 : le faux timeout sur avortement n'est pas filtre" >&2; exit 1; }
+    '';
+
+    # Kodi interroge ce repertoire au demarrage pour charger les addons ;
+    # absent du packaging Nix, il laissait
+    # "GetDirectory - Error getting .../lib/kodi/addons" dans kodi.log.
+    postInstall = (old.postInstall or "") + ''
+      mkdir -p $out/lib/kodi/addons
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
