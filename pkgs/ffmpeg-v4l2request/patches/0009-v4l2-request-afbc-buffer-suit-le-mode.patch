@@ -1,7 +1,8 @@
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 8a2e48b..adb5be5
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -569,16 +569,20 @@
+@@ -806,16 +806,20 @@
      return -1;
  }
  
@@ -25,7 +26,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
          format.fmt.pix_mp.pixelformat = pixelformat;
          format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
          /*
-@@ -588,8 +592,8 @@
+@@ -825,8 +829,8 @@
           */
          format.fmt.pix_mp.num_planes = (pixelformat == V4L2_PIX_FMT_NV12M) ? 2 : 1;
      } else {
@@ -36,7 +37,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
          format.fmt.pix.pixelformat = pixelformat;
          format.fmt.pix.sizeimage = buffersize;
      }
-@@ -787,12 +791,31 @@
+@@ -1024,12 +1028,31 @@
              av_log(avctx, AV_LOG_WARNING,
                     "%s: AFBC requested for display %dx%d but the driver enumerates no AFBC capture format; keeping linear\n",
                     __func__, avctx->width, avctx->height);
@@ -74,7 +75,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
              /* A driver without the HEVC AFBC path keeps P010: never build an
               * AFBC DRM descriptor over a linear buffer. */
              av_log(avctx, AV_LOG_WARNING,
-@@ -802,6 +825,7 @@
+@@ -1039,6 +1062,7 @@
              av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
                     av_fourcc2str(afbc_format));
              return 0;
@@ -82,7 +83,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
          }
      }
  
-@@ -809,7 +833,7 @@
+@@ -1046,7 +1070,7 @@
          if (!v4l2_request_format_allowed(avctx, i))
              continue;
          if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
@@ -91,7 +92,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
      }
  
      while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
-@@ -817,7 +841,7 @@
+@@ -1054,7 +1078,7 @@
              if (!v4l2_request_format_allowed(avctx, i))
                  continue;
              if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
@@ -100,7 +101,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
          }
  
          fmtdesc.index++;
-@@ -826,7 +850,7 @@
+@@ -1063,7 +1087,7 @@
      for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
          uint32_t pixelformat = v4l2_request_capture_pixelformats[i].pixelformat;
          if (!v4l2_request_try_format(avctx, type, pixelformat))
@@ -109,7 +110,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
      }
  #endif
  
-@@ -900,7 +924,7 @@
+@@ -1137,7 +1161,7 @@
          goto fail;
      }
  

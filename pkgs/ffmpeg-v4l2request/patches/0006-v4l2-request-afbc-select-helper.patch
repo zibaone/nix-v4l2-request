@@ -11,23 +11,23 @@ Subject: [PATCH] v4l2_request: extraire la decision AFBC testable
  create mode 100644 libavcodec/v4l2_request_afbc.h
 
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
-index d8dc8d6..442a5d1 100644
+index d8dc8d6..442a5d1
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
-@@ -27,6 +27,8 @@ HEADERS = ac3_parser.h                                                  \
+@@ -26,6 +26,8 @@
+           videotoolbox.h                                                \
            vorbis_parser.h                                               \
            xvmc.h                                                        \
- 
-+HEADERS += v4l2_request_afbc.h
 +
++HEADERS += v4l2_request_afbc.h
+ 
  OBJS = ac3_parser.o                                                     \
         adts_parser.o                                                    \
-        allcodecs.o                                                      \
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
-index 3ee53a6..639c4a8 100644
+index 726ddf1..815236e
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -33,6 +33,7 @@
+@@ -34,6 +34,7 @@
  #include "decode.h"
  #include "internal.h"
  #include "v4l2_request.h"
@@ -35,8 +35,8 @@ index 3ee53a6..639c4a8 100644
  /*
   * AFBC capture formats. The fourccs are defined by the Allwinner media series
   * in include/uapi/linux/videodev2.h; the linux-headers a distribution ships
-@@ -211,13 +212,7 @@ static int v4l2_request_dequeue_buffer(V4L2RequestContext *ctx, V4L2RequestBuffe
-     return 0;
+@@ -255,13 +256,7 @@
+     return ret;
  }
  
 -static const struct {
@@ -50,7 +50,7 @@ index 3ee53a6..639c4a8 100644
      { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
      /*
       * NV12M: same DRM format as NV12, but the driver keeps Y and UV in two
-@@ -639,7 +634,7 @@ static int v4l2_request_afbc_needed(AVCodecContext *avctx)
+@@ -882,7 +877,7 @@
      if (sscanf(mode, "%ux%u", &width, &height) != 2 || !width || !height)
          return 0;
  
@@ -59,7 +59,7 @@ index 3ee53a6..639c4a8 100644
          av_log(avctx, AV_LOG_DEBUG,
                 "AFBC mode %s (%s) does not match display size %ux%u (coded %ux%u)\n",
                 mode, per_stream ? "per stream" : "environment",
-@@ -705,65 +700,44 @@ static int v4l2_request_select_capture_format(AVCodecContext *avctx)
+@@ -948,65 +943,44 @@
             afbc ? "requested" : "off");
  
      if (afbc) {
@@ -220,6 +220,3 @@ index 0000000..a974817
 +}
 +
 +#endif /* AVCODEC_V4L2_REQUEST_AFBC_H */
--- 
-2.54.0
-

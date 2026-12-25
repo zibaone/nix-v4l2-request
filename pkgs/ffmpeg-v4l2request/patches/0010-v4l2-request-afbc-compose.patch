@@ -1,7 +1,8 @@
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index adb5be5..e65a713
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -330,12 +330,37 @@
+@@ -382,12 +382,37 @@
   * driver qui a ajuste AS01 en P010 est detecte par le fourcc negocie : pas de
   * crop sur un tampon qui n'est pas compresse.
   */
@@ -39,7 +40,7 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
      int afbc = 0;
  
      if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
-@@ -361,10 +386,18 @@
+@@ -413,9 +438,17 @@
      if (!afbc)
          return;
  
@@ -50,16 +51,15 @@ diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
 +    if (!v4l2_request_afbc_geometry(capture_w, surface_h,
                                      avctx->width, avctx->height, &geo))
          return;
- 
++
 +    geo.crop_top = picture_top;
 +    geo.crop_bottom = surface_h - picture_top - avctx->height;
 +    if (geo.crop_bottom < 0)
 +        geo.crop_bottom = 0;
-+
+ 
      frame->width       = geo.width;
      frame->height      = geo.height;
-     frame->crop_left   = geo.crop_left;
-@@ -373,9 +406,9 @@
+@@ -425,9 +458,9 @@
      frame->crop_bottom = geo.crop_bottom;
  
      av_log(avctx, AV_LOG_DEBUG,

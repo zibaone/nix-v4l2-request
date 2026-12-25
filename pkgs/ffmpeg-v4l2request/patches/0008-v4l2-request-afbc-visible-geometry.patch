@@ -9,10 +9,10 @@ Subject: [PATCH] v4l2_request: exposer la taille visible et le crop AFBC
  2 files changed, 124 insertions(+), 12 deletions(-)
 
 diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
-index 639c4a8..42084c5 100644
+index 815236e..8a2e48b
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -321,6 +321,63 @@ static int v4l2_request_set_drm_descriptor(V4L2RequestDescriptor *req, struct v4
+@@ -373,6 +373,63 @@
      return 0;
  }
  
@@ -76,61 +76,20 @@ index 639c4a8..42084c5 100644
  static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -532,8 +589,10 @@ static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, stru
+@@ -571,6 +628,8 @@
+     }
+ 
      if (last_slice) {
 +        /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
 +        v4l2_request_set_afbc_frame_geometry(avctx, frame);
          ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
          if (ret < 0) {
              ctx->failed = 1;
-             v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
-         }
-         return ret;
-     }
- 
-@@ -557,20 +617,20 @@ static int v4l2_request_get_capture_format(V4L2RequestContext *ctx, uint32_t *pi
-  *
-  * The mode therefore travels per stream, as the "afbc_mode" option of the DRM
-  * hwdevice the player creates for this decoder (av_hwdevice_ctx_create), and
-- * the capture format is switched only when the *displayed* size equals it:
-+ * the capture format is switched only when the *visible* size fits it:
-  *
-  *   - HEVC pads the coded picture to the CTU size. A 3840x2160 stream is
-  *     3840x2176 coded and a 1920x1080 one is 1920x1088; the conformance window
-  *     crops the extra lines. Comparing the coded height to a 2160-line mode
-  *     rejects every HEVC stream -- that is how the first version of this patch
-  *     left 4K10 in P010. avctx->width/height are the SPS size minus the
-- *     conformance window, i.e. the size the player knows and scans out; the
-- *     coded lines beyond it are cropped by the DRM plane (Kodi publishes
-- *     crop_top/crop_bottom from AVFrame).
-- *   - The player sets the option only when the stream is 1:1 with the CRTC,
-- *     so the VI scaler stays out of the path. A missing, invalid or
-- *     non-matching mode keeps the linear path, which is correct everywhere
-- *     else.
-+ *     conformance window; the coded lines beyond it are cropped by the DRM
-+ *     plane (Kodi publishes crop_top/crop_bottom from AVFrame).
-+ *   - A 4K VOD can be shorter than the CRTC (3840x1606 visible in a 3840x2160
-+ *     mode). The capture buffer still follows the mode; the missing lines are
-+ *     padding, published as AVFrame.crop_bottom (0008). The width must still
-+ *     match exactly: any scaler would kill AFBC chroma, so a narrower or
-+ *     taller-than-mode picture keeps the linear path.
-  *
-  * A mode published on the hwdevice is authoritative. V4L2_REQUEST_AFBC=0 is
-  * kept as a veto for the environment fallback only: a deployment that still
-@@ -636,7 +696,7 @@ static int v4l2_request_afbc_needed(AVCodecContext *avctx)
- 
-     if (!v4l2_request_afbc_display_match(width, height, display_width, display_height)) {
-         av_log(avctx, AV_LOG_DEBUG,
--               "AFBC mode %s (%s) does not match display size %ux%u (coded %ux%u)\n",
-+               "AFBC mode %s (%s) does not fit display size %ux%u (coded %ux%u)\n",
-                mode, per_stream ? "per stream" : "environment",
-                display_width, display_height, avctx->coded_width, avctx->coded_height);
-         return 0;
 diff --git a/libavcodec/v4l2_request_afbc.h b/libavcodec/v4l2_request_afbc.h
-index a974817..a63dcd1 100644
+index a974817..a63dcd1
 --- a/libavcodec/v4l2_request_afbc.h
 +++ b/libavcodec/v4l2_request_afbc.h
-@@ -21,14 +21,66 @@ struct v4l2_request_capture_pixelformat {
+@@ -21,14 +21,66 @@
      int afbc;
  };
  
@@ -199,6 +158,3 @@ index a974817..a63dcd1 100644
  }
  
  /*
--- 
-2.54.0
-
