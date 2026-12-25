@@ -287,13 +287,6 @@ in
       grep -q 'if (m_speed != DVD_PLAYSPEED_PAUSE && !m_bAbortOutput)' \
         xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp \
         || { echo "0012 : le faux timeout sur avortement n'est pas filtre" >&2; exit 1; }
-    '';
-
-    # Kodi interroge ce repertoire au demarrage pour charger les addons ;
-    # absent du packaging Nix, il laissait
-    # "GetDirectory - Error getting .../lib/kodi/addons" dans kodi.log.
-    postInstall = (old.postInstall or "") + ''
-      mkdir -p $out/lib/kodi/addons
 
       # 0018/0019/0020 : backport des pools DRMPRIME de Kodi 22. Un patch
       # partiellement appliqué compilerait sans bruit mais laisserait
@@ -318,6 +311,14 @@ in
         xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
         | grep -q 'return -1;' \
         || { echo "0020 : le garde IsConfigured du pool logiciel est absent" >&2; exit 1; }
+    '';
+
+    # Kodi interroge ce repertoire au demarrage pour charger les addons ;
+    # absent du packaging Nix, il laissait
+    # "GetDirectory - Error getting .../lib/kodi/addons" dans kodi.log.
+    postInstall = (old.postInstall or "") + ''
+      mkdir -p $out/lib/kodi/addons
+
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
