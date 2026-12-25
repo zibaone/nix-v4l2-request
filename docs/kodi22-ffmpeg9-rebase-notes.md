@@ -188,6 +188,18 @@ Conformement a la regle de non-forcage, **on s'arrete ici** : ni patch force,
 ni nouvelle dependance ajoutee a l'aveugle ; la suite (integration `exiv2`,
 puis build complet et banc H618 4K30 .28) reste a traiter.
 
+Verifications complemenaires sur `57201a4` :
+
+- `nix flake check --system x86_64-linux` : **reussi** (`EXIT=0`, `all checks
+  passed!`), y compris `checks.x86_64-linux.formatting` apres `nixfmt` du
+  paquet spike.
+- CI `gh workflow run build.yml --ref spike/kodi22-ffmpeg9-rebase-20261225` :
+  run **51840789107**, conclusion `success` (`build-aarch64` 33m12s,
+  `gate-x86_64` 10m17s). Ce workflow evalue `kodi-22-spike` via
+  `nix flake check` mais ne le **compile pas** : il construit les paquets
+  livres 21.3 / FFmpeg 6.1.6. Un CI vert ne prouve donc pas que
+  `kodi-22-spike` configure.
+
 ## 3. Invariants preservés
 
 - **EPERM non converti en EAGAIN** : le harnais T0-T22 (9 fonctions extraites par
