@@ -70,14 +70,14 @@ donne `ff_h264_v4l2request_hwaccel`, `ff_hevc_v4l2request_hwaccel`,
 
 La serie `0001`–`0010` + adaptations est consolidee en
 `pkgs/spike-kodi22/ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch`
-(4730 lignes, 26 fichiers). Verification :
+(4730 lignes, 25 fichiers). Verification :
 
 ```sh
 sha256sum /home/meh/.hermes/profiles/havenos/cache/scratch/k22-src/ffmpeg-9.0.2.tar.xz
 # 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e  ...
 mkdir -p /tmp/ff9 && tar xf ffmpeg-9.0.2.tar.xz -C /tmp/ff9 --strip-components=1
 cd /tmp/ff9 && patch -p1 --dry-run --fuzz=0 < pkgs/spike-kodi22/ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch
-# 26 `checking file ...`, 0 `FAILED`
+# 25 `checking file ...`, 0 `FAILED`
 ```
 
 Paquet isole : `pkgs/spike-kodi22/ffmpeg9-v4l2request.nix` (`ffmpeg-9-v4l2request-spike`,
@@ -117,6 +117,12 @@ gardes `postPatch` ont ete executees sur cet arbre.
 | `0014` (en ligne `postPatch`) | **Reecrit** | journal `AddFB2` conserve sur `// add the video frame FB`, avec les 4 marges de crop |
 | `0015` (en ligne `postPatch`) | **Reecrit** | `FindVideoPlane(format, modifier)` → `FindVideoAndGuiPlane(format, modifier, width, height)` (`RendererDRMPRIME.cpp:97`) |
 | **Correction de garde** | `pkgs/spike-kodi22/default.nix:72` | la garde `awk` de `0015` de `de9c737` inversait `exit found ? 1 : 0` et **echouait quand le patch etait applique** ; corrigee en `exit found ? 0 : 1` |
+| **Renforcement des gardes** | `pkgs/spike-kodi22/default.nix:66-86,105-114,161-164` | `needbuffer_check()` exige une unique instruction active (`return false;`, plus `(void)index;` pour `0015`) dans le corps de `NeedBuffer()` et rejette `IsSignaled`/`m_iLastRenderBuffer` ; `0005` exige en outre `DMA_BUF_SYNC_READ` et exactement 2 appels `ImportGPUFence(*buf.fence, buffer);` |
+
+Verifiee par `needbuffer_check` sur arbre patche (sortie 0 pour 0005 et 0015)
+et sur arbre 22.0rc2 non patche (sortie 1 pour les deux), plus un cas
+synthetique avec `m_iLastRenderBuffer` suivi de `return false;` (sortie 1) :
+l'ancien `grep -q 'return false;'` l'aurait accepte a tort.
 
 `kodi-22-spike` est lie sur `ffmpeg-9-v4l2request-spike` (Kodi 22 `FindFFMPEG.cmake:302`
 exige `REQUIRED_FFMPEG_VERSION 9.0.2`, libavcodec 63).
@@ -160,7 +166,7 @@ l'elagage. Apres `nix fmt` (`nixfmt`) et relance de
 CrossGUID ni `expat.pc`** ; les 14 patchs, `postPatch` et la resolution de
 `CrossGUID` passent.
 
-### Deuxieme bloquant reel du build Kodi 22 (x86_64, sans materiel) — ARRET
+### Deuxieme bloquant reel du build Kodi 22 (x86_64, sans materiel) — LEVE
 
 La meme commande echoue ensuite sur `Exiv2` (`/nix/store/83m62hmmllligcbkivzzgg2ycd936ssv-kodi-22.0rc2-Piers.drv`) :
 
@@ -184,9 +190,104 @@ Cause : Kodi 22 `CMakeLists.txt:248` ajoute `Exiv2` aux `required_deps`,
 la closure `buildInputs` de `kodi-gbm` 21.3 ne contient pas `exiv2` (absent de
 `nixpkgs/pkgs/applications/video/kodi/unwrapped.nix`). `nixpkgs#exiv2` est en
 0.28.9, superieur a `tools/depends/target/exiv2/EXIV2-VERSION` (0.28.8).
-Conformement a la regle de non-forcage, **on s'arrete ici** : ni patch force,
-ni nouvelle dependance ajoutee a l'aveugle ; la suite (integration `exiv2`,
-puis build complet et banc H618 4K30 .28) reste a traiter.
+
+**Comparaison exhaustive (une fois pour toutes)** de `CMakeLists.txt:246-269`
+(`required_deps` : ASS, CrossGUID, Curl, Exiv2, FFMPEG, FlatBuffers, Fmt,
+FreeType, FriBidi, Fstrcmp, HarfBuzz, Iconv, LibDvd, Lzo2, OpenSSL, PCRE2,
+NlohmannJSON, Spdlog, Sqlite3, TagLib, TinyXML, TinyXML2, ZLIB) avec la
+closure `buildInputs`/`nativeBuildInputs` de `kodi-gbm` 21.3
+(`nix show-derivation .#packages.x86_64-linux.kodi-22-spike`) : trois
+dependances requises manquaient — `exiv2` 0.28.9 (`exiv2Config.cmake`),
+`pcre2` 10.49 (`libpcre2-8.pc`), `nlohmann_json` 3.12.0
+(`nlohmann_jsonConfig.cmake`) ; `Fmt` 12.1.0 est deja procure par
+`spdlog.propagatedBuildInputs`. `libsysprof-capture` (50.0) fournit
+`sysprof-capture-4.pc` requis par `glib-2.0.pc:15` (`Requires.private`),
+supprimant les 4 avertissements pkg-config. Aucune ne declenche
+`ExternalProject_Add`.
+
+Correction (tour 1) dans `pkgs/spike-kodi22/default.nix` uniquement :
+`exiv2`, `pcre2`, `nlohmann_json`, `libsysprof-capture` ajoutes a
+`buildInputs`. Relance `nix build -L .#packages.x86_64-linux.kodi-22-spike`
+(`/nix/store/nfhlaad3wx0nrf1rlln5xyy42q9qc05f-kodi-22.0rc2-Piers.drv`) :
+plus aucune erreur Exiv2, ni PCRE2, ni NlohmannJSON, ni `sysprof-capture-4` ;
+le blocage se deplace sur `Meson`.
+
+### Troisieme bloquant reel du build Kodi 22 (x86_64, sans materiel) — LEVE
+
+```text
+kodi> -- Building libdvdcss: (version "1.5.0")
+kodi> CMake Error at /nix/store/v4m910fin3csvzhv8pq6aivvi6ghmzmp-cmake-4.1.6/share/cmake-4.1/Modules/FindPackageHandleStandardArgs.cmake:227 (message):
+kodi>   Could NOT find Meson (missing: MESON_EXECUTABLE)
+kodi> Call Stack (most recent call first):
+kodi>   /nix/store/v4m910fin3csvzhv8pq6aivvi6ghmzmp-cmake-4.1.6/share/cmake-4.1/Modules/FindPackageHandleStandardArgs.cmake:591 (_FPHSA_FAILURE_MESSAGE)
+kodi>   cmake/modules/buildtools/FindMeson.cmake:26 (find_package_handle_standard_args)
+kodi>   cmake/modules/FindLibDvdCSS.cmake:16 (find_package)
+kodi>   cmake/modules/FindLibDvdCSS.cmake:101:EVAL:2 (buildmacroLibDvdCSS)
+kodi>   cmake/modules/FindLibDvdCSS.cmake:101 (cmake_language)
+kodi>   cmake/scripts/common/ModuleHelpers.cmake:656 (find_package)
+kodi>   cmake/modules/FindLibDvdRead.cmake:111 (check_dependency_build)
+kodi>   cmake/scripts/common/ModuleHelpers.cmake:656 (find_package)
+kodi>   cmake/modules/FindLibDvdNav.cmake:100 (check_dependency_build)
+kodi>   cmake/scripts/common/ModuleHelpers.cmake:656 (find_package)
+kodi>   cmake/modules/FindLibDvd.cmake:10 (find_package)
+kodi>   cmake/scripts/common/Macros.cmake:383 (find_package)
+kodi>   cmake/scripts/common/Macros.cmake:395 (find_package_with_ver)
+kodi>   CMakeLists.txt:303 (core_require_dep)
+kodi> -- Configuring incomplete, errors occurred!
+error: Cannot build '/nix/store/nfhlaad3wx0nrf1rlln5xyy42q9qc05f-kodi-22.0rc2-Piers.drv'.
+       Reason: builder failed with exit code 1.
+```
+
+Cause : Kodi 22 construit `libdvdcss`/`libdvdread`/`libdvdnav` en interne via
+Meson + Ninja (`cmake/modules/FindLibDvdCSS.cmake:16-17`,
+`cmake/modules/FindLibDvdRead.cmake:16-17`), la ou 21.3 utilisait autotools.
+
+Correction (tour 2) dans `pkgs/spike-kodi22/default.nix` uniquement : `meson`
+1.10.2 et `ninja` 1.13.2 ajoutes a `nativeBuildInputs`. Relance
+(`/nix/store/dd5s3waxc547s7aww2yy20w8vr1s8dqp-kodi-22.0rc2-Piers.drv`) :
+`-- Found Meson ... (found version "1.10.2")`,
+`-- Found Ninja ... (found version "1.13.2")`,
+`-- Building libdvdread: (version "7.0.1")`,
+`-- Building libdvdnav: (version "7.0.0")`. Configure atteint alors
+`xbmc/interfaces/swig/CMakeLists.txt`.
+
+### Quatrieme bloquant reel du build Kodi 22 (x86_64, sans materiel) — ARRET
+
+```text
+kodi> Package xcb was not found in the pkg-config search path.
+kodi> Perhaps you should add the directory containing `xcb.pc'
+kodi> to the PKG_CONFIG_PATH environment variable
+kodi> Package 'xcb', required by 'x11', not found   (x8)
+kodi> CMake Error at xbmc/interfaces/swig/CMakeLists.txt:8 (message):
+kodi>   The python bindings require SWIG 4.5.0 or newer (found 4.4.1).
+kodi>   -DENABLE_INTERNAL_SWIG=ON builds a suitable one.
+kodi>
+kodi>
+kodi> -- Configuring incomplete, errors occurred!
+error: Cannot build '/nix/store/d29fzgb9ajgm9n7zibj3l6dd4g4nxcaq-kodi-22.0rc2-Piers.drv'.
+       Reason: builder failed with exit code 1.
+       Output paths:
+         /nix/store/78wy2c29ckhqng3kh18ca7yqvakfyq7v-kodi-22.0rc2-Piers
+```
+
+Cause : `xbmc/interfaces/swig/CMakeLists.txt:4-9` exige `SWIG >= 4.5.0`
+(`fix-swig-3535.cmake`), alors que le pin nixpkgs de ce flake fournit
+`swig-4.4.1` (`-DSWIG_EXECUTABLE=.../swig-4.4.1/bin/swig`). Activer
+`-DENABLE_INTERNAL_SWIG=ON` declencherait
+`cmake/modules/buildtools/FindSWIG.cmake:39-64` → `BUILD_DEP_TARGET()`
+(`cmake/scripts/common/ModuleHelpers.cmake:231-242`) et le telechargement
+reseau de `swig-4.5.0.tar.gz`
+(`tools/depends/native/swig/SWIG-VERSION:2`), impossible en sandbox Nix.
+Les avertissements `xcb.pc` (`x11` → `xcb`, x8) ne sont pas fatal a ce stade.
+
+Conformement a la regle d'arret (2 tours de dependances sans configure reussi,
+et bloquant amont forcant SWIG 4.5.0 absent du pin), **on s'arrete ici** :
+ni `-DENABLE_INTERNAL_SWIG=ON`, ni bump nixpkgs, ni paquet SWIG 4.5.0
+artificial. Les gardes renforcees `0005`/`0015` passent sur cet arbre
+(verification positive/negative documentee plus bas). La suite (SWIG 4.5.0,
+compilation complete x86_64, etape CI ARM `kodi-22-spike`, banc H618 4K30
+.28) reste a traiter ; **aucune etape CI spike n'a ete ajoutee** et aucun
+nouveau run CI n'a ete lance, un tel job echouant au meme configure.
 
 Verifications complemenaires sur `57201a4` :
 
@@ -199,6 +300,18 @@ Verifications complemenaires sur `57201a4` :
   `nix flake check` mais ne le **compile pas** : il construit les paquets
   livres 21.3 / FFmpeg 6.1.6. Un CI vert ne prouve donc pas que
   `kodi-22-spike` configure.
+
+Verifications sur l'etat final (apres les 2 tours de dependances et le
+renforcement des gardes) :
+
+- `nix flake check --system x86_64-linux` : **reussi** (`EXIT=0`,
+  `all checks passed!`, dont `checks.x86_64-linux.formatting`).
+- `nix build -L .#packages.x86_64-linux.kodi-22-spike` : **echoue** au
+  configure sur `SWIG >= 4.5.0` (voir quatrieme bloquant) ; les 14 patchs
+  `fuzz=0` et toutes les gardes `postPatch`, dont `0005`/`0015` renforcees,
+  passent.
+- Aucune etape `kodi-22-spike` ajoutee a `.github/workflows/build.yml`, aucun
+  `gh workflow run` declenche sur cet etat, aucun paquet livre modifie.
 
 ## 3. Invariants preservés
 
@@ -224,6 +337,7 @@ Verifications complemenaires sur `57201a4` :
 3. Le resultat de Claude annoncait +55/-47 sur 6 fichiers ; notre adaptation est
    +57/-48 (meme perimeter, `sh->data_offset` pour `data_byte_offset` et `%zu`
    sur les crops 9.0).
-4. Les 8 elements « a reecrire » du cote Kodi (7 patchs + 2 blocs en ligne,
+4. Les 9 elements « a reecrire » du cote Kodi (7 patchs + 2 blocs en ligne,
    `0004` etant un simple offset) sont reecrits et verifies `fuzz=0` ; le garde
-   `0015` de `de9c737` etait inverse et a ete corrige.
+   `0015` de `de9c737` etait inverse et a ete corrige, puis les gardes `0005`/
+   `0015` ont ete renforcees.

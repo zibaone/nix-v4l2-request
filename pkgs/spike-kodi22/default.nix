@@ -25,6 +25,12 @@
   ffmpeg,
   crossguid,
   expat,
+  exiv2,
+  pcre2,
+  nlohmann_json,
+  libsysprof-capture,
+  meson,
+  ninja,
 }:
 let
   # fetchzip (et non fetchurl) : nixpkgs `unwrapped.nix` construit son outil
@@ -57,6 +63,30 @@ in
   ];
 
   postPatch = (old.postPatch or "") + ''
+    # Verifie qu'une fonction NeedBuffer() ne contient que le retour attendu,
+    # sans branche d'epinglement (ni `IsSignaled`, ni `m_iLastRenderBuffer`).
+    # Un simple `grep return false;` accepterait une reintroduction du pin
+    # suivi d'un `return false;` plus bas : on exige donc une unique instruction
+    # (hors commentaires et `(void)index;`) dans le corps de la fonction.
+    needbuffer_check() {
+      awk -v require_void="$2" '
+        /CRendererDRMPRIME::NeedBuffer|CRendererDRMPRIMEGLES::NeedBuffer/ { in_fn = 1; next }
+        in_fn && /^[[:space:]]*\{[[:space:]]*$/ { next }
+        in_fn && /^}/ { in_fn = 0; next }
+        in_fn {
+          line = $0
+          sub(/^[[:space:]]+/, "", line)
+          sub(/[[:space:]]+$/, "", line)
+          if (line == "" || line ~ /^\/\// || line ~ /^\/\*/ || line ~ /^\*/) next
+          if (line == "(void)index;") { saw_void = 1; next }
+          statements++
+          if (line == "return false;") saw_false = 1
+          if (line ~ /IsSignaled|m_iLastRenderBuffer/) saw_pin = 1
+        }
+        END { exit (statements == 1 && saw_false && !saw_pin && (!require_void || saw_void)) ? 0 : 1 }
+      ' "$1"
+    }
+
     # 0002 : defaut de videoplayer.useprimedecoder.
     grep -A5 'id="videoplayer.useprimedecoder"' system/settings/linux.xml \
       | grep -q '<default>true</default>' \
@@ -75,9 +105,13 @@ in
     # 0005 : import de la fence GPU dans le dma-buf, et NeedBuffer() sans pin.
     grep -q 'DMA_BUF_IOCTL_IMPORT_SYNC_FILE' \
       xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
-      || { echo "0005 : l'import de fence est absent" >&2; exit 1; }
-    awk '/CRendererDRMPRIMEGLES::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 0 : 1 } END { exit found ? 0 : 1 }' \
-      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
+      && grep -q 'DMA_BUF_SYNC_READ' \
+           xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
+      && [ "$(grep -c 'ImportGPUFence(\*buf.fence, buffer);' \
+            xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp)" = 2 ] \
+      || { echo "0005 : l'import de fence est incomplet (2 chemins de Render)" >&2; exit 1; }
+    needbuffer_check \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp 0 \
       || { echo "0005 : NeedBuffer() epingle encore le buffer GLES" >&2; exit 1; }
 
     # 0007 : crop AFBC quatre marges + SRC_X/SRC_Y.
@@ -126,10 +160,10 @@ in
     grep -q 'afbc_mode' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
       || { echo "0013 : afbc_mode absent de DVDVideoCodecDRMPRIME.cpp" >&2; exit 1; }
 
-    # 0015 : NeedBuffer() ne doit pas epinger le buffer affiche (awk retourne
-    # 0 succes quand return false; est trouve dans la fonction).
-    awk '/CRendererDRMPRIME::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 0 : 1 } END { exit found ? 0 : 1 }' \
-      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+    # 0015 : NeedBuffer() ne doit pas epinger le buffer affiche ; on exige
+    # `(void)index;` et l'unique instruction `return false;` dans le corps.
+    needbuffer_check \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp 1 \
       || { echo "0015 : NeedBuffer() epingle encore le buffer" >&2; exit 1; }
 
     # 0017 : seul AVERROR(EAGAIN) doit laisser AddData() renvoyer false.
@@ -177,10 +211,24 @@ in
   # `include/crossguid/guid.hpp` existe. Passer `=ON` declencherait un
   # ExternalProject_Add avec telechargement reseau (`ModuleHelpers.cmake:555`),
   # impossible dans le sandbox Nix : on fournit donc la dependance dans
-  # buildInputs. `expat` complete `expat.pc` requis par `fontconfig.pc`.
+  # `expat` complete `expat.pc` requis par `fontconfig.pc`.
+  #
+  # Comparaison exhaustive de `CMakeLists.txt:246-269` (`required_deps` de
+  # Kodi 22) avec la closure `buildInputs` de `kodi-gbm` 21.3 : trois
+  # dependances requises manquaient (Exiv2 >= 0.28.8, PCRE2 >= 10.47,
+  # NlohmannJSON >= 3.2.0 ; `Fmt` est deja propagate par `spdlog`).
+  # `libsysprof-capture` fournit `sysprof-capture-4.pc` exige par
+  # `glib-2.0.pc:15` (Requires.private), sinon pkg-config emit 4 avertissements.
+  # Aucune de ces versions n'active `ExternalProject_Add` : les finds amont
+  # resolvent `exiv2Config.cmake` (0.28.9), `libpcre2-8.pc` (10.49) et
+  # `nlohmann_jsonConfig.cmake` (3.12.0).
   buildInputs = [
     crossguid
     expat
+    exiv2
+    pcre2
+    nlohmann_json
+    libsysprof-capture
   ]
   ++ builtins.filter (
     p:
@@ -189,4 +237,13 @@ in
     in
     n != "bluez" && n != "libplist" && n != "lirc" && n != "libcrossguid"
   ) old.buildInputs;
+
+  # Kodi 22 construit libdvdcss/libdvdread/libdvdnav en interne via Meson
+  # (`FindLibDvdCSS.cmake:16-17`, `FindLibDvdRead.cmake:16-17`), alors que
+  # Kodi 21.3 utilisait autotools : `meson` et `ninja` manquaient a
+  # `nativeBuildInputs` de `kodi-gbm` 21.3.
+  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+    meson
+    ninja
+  ];
 }))
