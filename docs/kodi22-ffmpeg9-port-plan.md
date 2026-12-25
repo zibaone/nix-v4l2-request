@@ -49,7 +49,7 @@ Ce qui est **déjà amont** dans Kodi 22 :
 
 Le mémo de veille parle de « 9 patchs FFmpeg » et « 11 patchs Kodi (0001–0011) ».
 À `9c9cefe`, l'arbre contient en réalité **10** fichiers FFmpeg (`0001`–`0010`,
-`0010` ajouté par `9194e6e`) et **17** fichiers Kodi (`0001`–`0013`, `0015`–`0017`)
+`0010` ajouté par `9194e6e`) et **16** fichiers Kodi (`0001`–`0013`, `0015`–`0017`)
 plus **deux blocs d'instrumentation en ligne** dans `pkgs/kodi/default.nix`
 (commentés « 0014 » et « 0015 » dans le `postPatch`). L'inventaire ci-dessous couvre
 la série complète pour éviter de laisser un correctif H618 en arrière.

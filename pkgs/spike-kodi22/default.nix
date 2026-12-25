@@ -68,6 +68,16 @@ in
     grep -q 'afbc_mode' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
       || { echo "0013 : afbc_mode absent de DVDVideoCodecDRMPRIME.cpp" >&2; exit 1; }
 
+    # 0015 : NeedBuffer() ne doit pas epinger le buffer affiche.
+    awk '/CRendererDRMPRIME::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 1 : 0 } END { exit found ? 1 : 0 }' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+      || { echo "0015 : NeedBuffer() epingle encore le buffer" >&2; exit 1; }
+
+    # 0017 : seul AVERROR(EAGAIN) doit laisser AddData() renvoyer false.
+    grep -q 'if (m_sendPacketErrors++ == 0)' \
+      xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+      || { echo "0017 : le garde-fou AddData est absent" >&2; exit 1; }
+
     # 0016 : pool de rendu a 12 buffers.
     grep -q '#define NUM_BUFFERS 12' xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h \
       || { echo "0016 : NUM_BUFFERS n'est pas a 12" >&2; exit 1; }
