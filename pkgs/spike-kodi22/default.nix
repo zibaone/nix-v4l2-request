@@ -23,6 +23,8 @@
   fetchzip,
   kodi-gbm,
   ffmpeg,
+  crossguid,
+  expat,
 }:
 let
   # fetchzip (et non fetchurl) : nixpkgs `unwrapped.nix` construit son outil
@@ -163,12 +165,28 @@ in
       || { echo "0015 : le journal de Create est absent" >&2; exit 1; }
   '';
 
-  # Elagage identique a pkgs/kodi/default.nix.
-  buildInputs = builtins.filter (
+  # Elagage identique a pkgs/kodi/default.nix, plus `libcrossguid` (2016,
+  # API `guid.h`) remplace par le `crossguid` moderne de nixpkgs (0.2.2,
+  # `crossguid/guid.hpp`, meme revision ca1bf4b8 que
+  # `tools/depends/target/crossguid/CROSSGUID-VERSION` de Kodi 22).
+  #
+  # `kodi-gbm` 21.3 force `-DENABLE_INTERNAL_CROSSGUID=OFF` dans cmakeFlags :
+  # Kodi 22 `CMakeLists.txt:246-247` exige CrossGUID et
+  # `FindCrossGUID.cmake:45-70` resolut `crossguid-config.cmake` /
+  # `crossguid.pc`, puis pose `HAVE_NEW_CROSSGUID` si
+  # `include/crossguid/guid.hpp` existe. Passer `=ON` declencherait un
+  # ExternalProject_Add avec telechargement reseau (`ModuleHelpers.cmake:555`),
+  # impossible dans le sandbox Nix : on fournit donc la dependance dans
+  # buildInputs. `expat` complete `expat.pc` requis par `fontconfig.pc`.
+  buildInputs = [
+    crossguid
+    expat
+  ]
+  ++ builtins.filter (
     p:
     let
       n = lib.getName p;
     in
-    n != "bluez" && n != "libplist" && n != "lirc"
+    n != "bluez" && n != "libplist" && n != "lirc" && n != "libcrossguid"
   ) old.buildInputs;
 }))

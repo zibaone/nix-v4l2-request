@@ -121,7 +121,7 @@ gardes `postPatch` ont ete executees sur cet arbre.
 `kodi-22-spike` est lie sur `ffmpeg-9-v4l2request-spike` (Kodi 22 `FindFFMPEG.cmake:302`
 exige `REQUIRED_FFMPEG_VERSION 9.0.2`, libavcodec 63).
 
-### Premier bloquant reel du build Kodi 22 (x86_64, sans materiel)
+### Premier bloquant reel du build Kodi 22 (x86_64, sans materiel) — LEVE
 
 `nix build -L .#packages.x86_64-linux.kodi-22-spike` : les 14 patchs et toutes
 les gardes `postPatch` passent, CMake configure jusqu'a `CMakeLists.txt:303`, puis
@@ -140,12 +140,53 @@ error: Cannot build '/nix/store/pyibjw7dczx4qav6zj2lb0fx3zpa8vwi-kodi-22.0rc2-Pi
        Reason: builder failed with exit code 1.
 ```
 
-C'est un blocage d'integration Nix (closure `cmakeFlags`/`buildInputs` de
-`kodi-gbm` 21.3 face a `FindCrossGUID.cmake:102` + `expat.pc` de `fontconfig`),
-pas un patch force : on s'arrete ici. La correction necessaire est de passer
-`-DENABLE_INTERNAL_CROSSGUID=ON` (ou d'ajouter `crossguid` et `expat` a la
-closure du paquet spike) avant de relancer le build Kodi 22 complet, puis le
-banc H618 4K30 .28.
+Cause verifiee sur les sources extraites : `kodi-gbm` 21.3 force
+`-DENABLE_INTERNAL_CROSSGUID=OFF` (`nixpkgs/pkgs/applications/video/kodi/unwrapped.nix:427`),
+alors que Kodi 22 `CMakeLists.txt:246-247` exige `CrossGUID` et
+`cmake/modules/FindCrossGUID.cmake:45-70` resout `crossguid-config.cmake` /
+`crossguid.pc`, puis pose `HAVE_NEW_CROSSGUID` si `include/crossguid/guid.hpp`
+est present (`xbmc/utils/StringUtils.cpp:21-22`). Passer `=ON` declencherait un
+`ExternalProject_Add` avec telechargement reseau
+(`cmake/scripts/common/ModuleHelpers.cmake:555`), impossible en sandbox Nix ;
+`nixpkgs#crossguid` (0.2.2-unstable-2019-05-29, rev `ca1bf4b8`, identique a
+`tools/depends/target/crossguid/CROSSGUID-VERSION` de Kodi 22) fournit deja
+`crossguid-config.cmake` + `crossguid/guid.hpp`, et `expat` fournit `expat.pc`
+requis par `fontconfig.pc`.
+
+Correction dans `pkgs/spike-kodi22/default.nix` uniquement : `crossguid` et
+`expat` ajoutes a `buildInputs`, `libcrossguid` (2016, `guid.h`) retire de
+l'elagage. Apres `nix fmt` (`nixfmt`) et relance de
+`nix build -L .#packages.x86_64-linux.kodi-22-spike` : **plus aucune erreur
+CrossGUID ni `expat.pc`** ; les 14 patchs, `postPatch` et la resolution de
+`CrossGUID` passent.
+
+### Deuxieme bloquant reel du build Kodi 22 (x86_64, sans materiel) — ARRET
+
+La meme commande echoue ensuite sur `Exiv2` (`/nix/store/83m62hmmllligcbkivzzgg2ycd936ssv-kodi-22.0rc2-Piers.drv`) :
+
+```text
+kodi> Package sysprof-capture-4 was not found in the pkg-config search path.
+kodi> Package 'sysprof-capture-4', required by 'glib-2.0', not found   (x4)
+kodi> CMake Error at cmake/modules/FindExiv2.cmake:131 (message):
+kodi>   Could NOT find or build Exiv2 library.  You may want to try
+kodi>   -DENABLE_INTERNAL_EXIV2=ON
+kodi> Call Stack (most recent call first):
+kodi>   cmake/scripts/common/Macros.cmake:383 (find_package)
+kodi>   cmake/scripts/common/Macros.cmake:395 (find_package_with_ver)
+kodi>   CMakeLists.txt:303 (core_require_dep)
+kodi> -- Configuring incomplete, errors occurred!
+error: Cannot build '/nix/store/83m62hmmllligcbkivzzgg2ycd936ssv-kodi-22.0rc2-Piers.drv'.
+       Reason: builder failed with exit code 1.
+```
+
+Cause : Kodi 22 `CMakeLists.txt:248` ajoute `Exiv2` aux `required_deps`,
+`CMakeLists.txt:126` laisse `ENABLE_INTERNAL_EXIV2` desactive par defaut, et
+la closure `buildInputs` de `kodi-gbm` 21.3 ne contient pas `exiv2` (absent de
+`nixpkgs/pkgs/applications/video/kodi/unwrapped.nix`). `nixpkgs#exiv2` est en
+0.28.9, superieur a `tools/depends/target/exiv2/EXIV2-VERSION` (0.28.8).
+Conformement a la regle de non-forcage, **on s'arrete ici** : ni patch force,
+ni nouvelle dependance ajoutee a l'aveugle ; la suite (integration `exiv2`,
+puis build complet et banc H618 4K30 .28) reste a traiter.
 
 ## 3. Invariants preservés
 
