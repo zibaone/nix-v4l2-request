@@ -1,0 +1,60 @@
+Backport de xbmc/xbmc cfd5fdb03ac1 (Kodi 22.0rc2-Piers) : pool DRMPRIME logiciel recréé sur changement de taille.
+
+Sur 21.3, GetBuffer() prenait ses buffers DMA dans CVideoBufferManager, dont
+le CVideoBufferPoolDMA enregistré exige une correspondance exacte de (pix_fmt,
+size). Après un changement de résolution en cours de flux, le gestionnaire
+retombait sur la fabrique SysMem, le dynamic_cast<CVideoBufferDMA*> échouait et
+chaque get_buffer2 renvoyait -1 en fuyant le buffer acquis. Le codec possède
+désormais son propre m_swVideoBufferPool, recréé dès que le format ou la taille
+ne convient plus ; FFmpeg sérialise get_buffer2 et les frames encore en cours
+gardent l'ancien pool vivant via shared_ptr jusqu'à leur libération.
+
+Adaptation 21.3 : le chemin de code GetBuffer() et l'API
+CVideoBufferPoolDMA::{Configure,IsCompatible} sont identiques à 22.0rc2,
+aucun écart. Le nombre de lignes des hunks est décalé par les patchs 0001/0013/
+0017 déjà appliqués en amont.
+
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -11,6 +11,7 @@
+ #include "ServiceBroker.h"
+ #include "cores/VideoPlayer/Buffers/VideoBufferDMA.h"
+ #include "cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h"
++#include "cores/VideoPlayer/Buffers/VideoBufferPoolDMA.h"
+ #include "cores/VideoPlayer/DVDCodecs/DVDCodecs.h"
+ #include "cores/VideoPlayer/DVDCodecs/DVDFactoryCodec.h"
+ #include "settings/Settings.h"
+@@ -259,8 +260,14 @@
+     }
+ 
+     CDVDVideoCodecDRMPRIME* ctx = static_cast<CDVDVideoCodecDRMPRIME*>(avctx->opaque);
+-    auto buffer = dynamic_cast<CVideoBufferDMA*>(
+-        ctx->m_processInfo.GetVideoBufferManager().Get(avctx->pix_fmt, size, nullptr));
++    // no lock: ffmpeg serializes get_buffer2 calls even with frame threading
++    if (!ctx->m_swVideoBufferPool || !ctx->m_swVideoBufferPool->IsCompatible(avctx->pix_fmt, size))
++    {
++      ctx->m_swVideoBufferPool = std::make_shared<CVideoBufferPoolDMA>();
++      ctx->m_swVideoBufferPool->Configure(avctx->pix_fmt, size);
++    }
++
++    auto* buffer = static_cast<CVideoBufferDMA*>(ctx->m_swVideoBufferPool->Get());
+     if (!buffer)
+       return -1;
+ 
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h
+@@ -14,6 +14,8 @@
+ 
+ #include <memory>
+ 
++class CVideoBufferPoolDMA;
++
+ class CDVDVideoCodecDRMPRIME : public CDVDVideoCodec
+ {
+ public:
+@@ -46,4 +48,5 @@
+   AVCodecContext* m_pCodecContext = nullptr;
+   AVFrame* m_pFrame = nullptr;
+   std::shared_ptr<IVideoBufferPool> m_videoBufferPool;
++  std::shared_ptr<CVideoBufferPoolDMA> m_swVideoBufferPool;
+ };

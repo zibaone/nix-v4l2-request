@@ -95,6 +95,19 @@ in
       # ~35 img/s dans Kodi, alors que le CLI tient 77 img/s.
       ./patches/0016-pool-rendu-12.patch
       ./patches/0017-drmprime-adddata-no-loop.patch
+      # 0018/0019/0020 : backport des 3 commits DRMPRIME pools de Kodi
+      # 22.0rc2-Piers (cfd5fdb03ac1, 76f18da8e2d2, ff6429871e6e), sans toucher
+      # ni FFmpeg 6.1.6 ni Kodi 21.3. Le codec possède son propre pool DMA
+      # logiciel recréé sur changement de (pix_fmt, taille) — le gestionnaire
+      # de buffers de 21.3 retombait sur SysMem et faisait échouer get_buffer2
+      # après un changement de résolution en cours de flux —, les deux pools
+      # exposent des types concrets (m_hwVideoBufferPool / m_swVideoBufferPool)
+      # et un garde IsConfigured() protège l'allocation. La numérotation commence
+      # à 0018 car 0012 est réservé à un autre chantier, 0013/0015/0016/0017
+      # existent déjà à cette base et 0014 est le journal injecté par postPatch.
+      ./patches/0018-drmprime-pool-logiciel-recreate.patch
+      ./patches/0019-drmprime-pools-types-concrets.patch
+      ./patches/0020-drmprime-pool-garde-configure.patch
     ];
 
     # Le 0002 est un patch de données (system/settings/linux.xml) : s'il cesse
@@ -281,6 +294,30 @@ in
     # "GetDirectory - Error getting .../lib/kodi/addons" dans kodi.log.
     postInstall = (old.postInstall or "") + ''
       mkdir -p $out/lib/kodi/addons
+
+      # 0018/0019/0020 : backport des pools DRMPRIME de Kodi 22. Un patch
+      # partiellement appliqué compilerait sans bruit mais laisserait
+      # GetBuffer() dépendre du CVideoBufferManager de 21.3 (échec sur
+      # changement de résolution). On vérifie les trois marqueurs ensemble.
+      grep -q 'ctx->m_swVideoBufferPool->IsCompatible(avctx->pix_fmt, size)' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0018 : le pool logiciel n'est pas recréé sur changement de format/taille" >&2; exit 1; }
+      ! grep -q 'GetVideoBufferManager().Get(avctx->pix_fmt, size, nullptr)' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        || { echo "0018 : GetBuffer() utilise encore le gestionnaire de buffers" >&2; exit 1; }
+      grep -q 'std::shared_ptr<CVideoBufferPoolDRMPRIMEFFmpeg> m_hwVideoBufferPool;' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.h \
+        || { echo "0019 : m_hwVideoBufferPool est absent" >&2; exit 1; }
+      grep -q 'CVideoBufferDMA\* CVideoBufferPoolDMA::Get()' \
+        xbmc/cores/VideoPlayer/Buffers/VideoBufferPoolDMA.cpp \
+        || { echo "0019 : le retour concret du pool DMA est absent" >&2; exit 1; }
+      grep -q 'CVideoBufferDRMPRIMEFFmpeg\* Get() override;' \
+        xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h \
+        || { echo "0019 : le retour concret du pool DRMPRIME est absent" >&2; exit 1; }
+      grep -A1 'if (!ctx->m_swVideoBufferPool->IsConfigured())' \
+        xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
+        | grep -q 'return -1;' \
+        || { echo "0020 : le garde IsConfigured du pool logiciel est absent" >&2; exit 1; }
     '';
 
     # Élagage : bluez (télécommandes BT passent par le noyau/rc-core),
