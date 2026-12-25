@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Date: Wed, 3 Dec 2026 01:05:00 +0100
+Subject: [PATCH] drmprime: preferer le plan video natif a l'import EGL
+
+Kodi enregistre deux renderers DRM PRIME : `drm_prime_gles`, qui importe le
+buffer decode en EGLImage et compose au GPU, puis `drm_prime`, qui programme
+le plan video materiel. `CRenderManager::CreateRenderer()` prend le premier
+dont la fabrique repond, donc l'import EGL gagne des qu'il accepte le format.
+
+Deux verrous, pas un :
+
+ 1. `videoplayer.useprimerenderer` vaut 1 (GLES) par defaut, et la fabrique
+    du plan natif n'accepte que 0 (DIRECT). Le plan natif n'est donc meme
+    pas candidat.
+ 2. Meme a 0, `drm_prime_gles` est enregistre en premier et repond.
+
+Mesures du 2026-12-02 sur OrangePi Zero 3 (H616) : 18,5 s pour 8 s de 4K10,
+plan video 35 a `fb=0` sur toute la lecture, image composee par le GPU dans
+le plan GUI. Consequences : pas de zero-copie, scaler de plan inutilise
+(pourtant prouve par `drm-planes-test`), et AFBC refuse a l'import
+(`CEGLImage::SupportsFormatAndModifier`), ce qui etait le blocage du jour.
+
+Le patch passe le defaut a DIRECT et enregistre le plan natif en premier.
+Le renderer natif decline de lui-meme les formats ou modificateurs que le
+plan n'accepte pas, donc l'import EGL reste le repli, et une plateforme sans
+plan video garde son comportement actuel.
+
+diff --git a/system/settings/linux.xml b/system/settings/linux.xml
+--- a/system/settings/linux.xml
++++ b/system/settings/linux.xml
+@@ -184,7 +184,13 @@
+           <requirement>HAS_GLES</requirement>
+           <visible>false</visible>
+           <level>2</level>
+-          <default>1</default>
++          <!-- 0 = DIRECT (plan video materiel), 1 = GLES (import EGL et
++               composition GPU). Le defaut GLES impose une copie par image,
++               prive du scaler de plan et fait refuser l'AFBC a l'import
++               (CEGLImage::SupportsFormatAndModifier). Le renderer natif
++               decline de lui-meme les formats que le plan n'accepte pas,
++               donc l'import EGL reste le repli. -->
++          <default>0</default>
+           <constraints>
+             <options>
+               <option label="13464">0</option> <!-- DIRECT -->
+diff --git a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+--- a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
++++ b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+@@ -75,8 +75,13 @@
+     GBM::VAAPIRegister(m_vaapiProxy.get(), deepColor);
+   }
+ 
+-  CRendererDRMPRIMEGLES::Register();
++  /* CRenderManager prend le premier renderer dont la fabrique repond. Le
++   * plan natif passe donc avant l'import EGL : sinon drm_prime_gles gagne
++   * toujours quand l'EGL accepte le buffer, ce qui interdit la zero-copie,
++   * le scaler de plan et l'AFBC (mesure du 2026-12-02 sur H616 : 18,5 s
++   * pour 8 s de 4K10, plan 35 jamais programme). */
+   CRendererDRMPRIME::Register();
++  CRendererDRMPRIMEGLES::Register();
+   CDVDVideoCodecDRMPRIME::Register();
+   VIDEOPLAYER::CProcessInfoGBM::Register();
+ 

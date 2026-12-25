@@ -98,6 +98,16 @@
           kodi-kiosk-wayland = (mkPackages (kioskFor system)).kodi-wayland;
           kodi-wayland = base.kodi-wayland;
           default = base.kodi;
+
+          # Amorce de port Kodi 22 + FFmpeg 9.0.2 (branche spike, NON PROMUE).
+          # Les paquets livres ci-dessus restent sur 21.3 / FFmpeg 6.1.6.
+          # ffmpeg-9-spike est une base nue sans v4l2-request ; kodi-22-spike
+          # n'integre que les 7 patchs verifies applicables sur 22.0rc2-Piers.
+          # Voir docs/kodi22-ffmpeg9-port-plan.md.
+          ffmpeg-9-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9.nix { };
+          kodi-22-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22 {
+            ffmpeg = self.packages.${system}.ffmpeg-9-spike;
+          };
         }
       );
 

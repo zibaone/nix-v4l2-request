@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Subject: [PATCH] rendu: passer le pool de buffers de 6 a 12
+
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
+@@ -20,7 +20,11 @@
+ #include <vector>
+ 
+ #define MAX_FIELDS 3
+-#define NUM_BUFFERS 6
++// Le pool de rendu doit absorber le decalage entre le decodeur (77 img/s en
++// CLI nu) et la presentation DRM. A 6 slots, le decodeur dans Kodi plafonnait
++// a ~35 img/s meme apres 0015 ; 12 slots laissent de la marge pour un mode
++// 50 Hz. La taille des files de CRenderManager suit ce define.
++#define NUM_BUFFERS 12
+ 
+ class CSetting;
+ struct IntegerSettingOption;
