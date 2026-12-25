@@ -1,0 +1,45 @@
+Backport de xbmc/xbmc ff6429871e6e (Kodi 22.0rc2-Piers) : garde IsConfigured et commentaires de durée de vie.
+
+Ajoute le garde-fou IsConfigured() avant Get() sur le pool logiciel (évite un
+buffer DMA non configuré si TranslateFormat() renvoie 0), précise le commentaire
+de sérialisation get_buffer2 et documente la durée de vie du
+CVideoLayerBridge retourné par CWinSystemGbm::GetVideoLayerBridge().
+
+Écart 21.3 documenté : le troisième hunk du commit amont, dans
+xbmc/cores/VideoPlayer/DVDCodecs/Video/VAAPI.cpp, commente le fait que
+FFGetBuffer::Acquire maintient le décodeur précédent en vie. Ce bloc et la
+référence à « decoder generation » n'existent pas dans VAAPI.cpp de 21.3
+(API VAAPI/FFmpeg différente) : il est volontairement omis, sans effet sur le
+chemin DRMPRIME ni sur les pools. Les deux hunks DRMPRIME/GBM s'appliquent.
+
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -260,13 +260,17 @@
+     }
+ 
+     CDVDVideoCodecDRMPRIME* ctx = static_cast<CDVDVideoCodecDRMPRIME*>(avctx->opaque);
+-    // no lock: ffmpeg serializes get_buffer2 calls even with frame threading
++    // no lock: ffmpeg serializes get_buffer2 even with frame threading, and the codec's
++    // own accesses are safe because avcodec flush/free join the frame threads first
+     if (!ctx->m_swVideoBufferPool || !ctx->m_swVideoBufferPool->IsCompatible(avctx->pix_fmt, size))
+     {
+       ctx->m_swVideoBufferPool = std::make_shared<CVideoBufferPoolDMA>();
+       ctx->m_swVideoBufferPool->Configure(avctx->pix_fmt, size);
+     }
+ 
++    if (!ctx->m_swVideoBufferPool->IsConfigured())
++      return -1;
++
+     CVideoBufferDMA* buffer = ctx->m_swVideoBufferPool->Get();
+     if (!buffer)
+       return -1;
+--- a/xbmc/windowing/gbm/WinSystemGbm.h
++++ b/xbmc/windowing/gbm/WinSystemGbm.h
+@@ -65,6 +65,7 @@
+   bool IsHDRDisplay() override;
+   CHDRCapabilities GetDisplayHDRCapabilities() const override;
+ 
++  // holding the returned reference defers video plane teardown until it is released
+   std::shared_ptr<CVideoLayerBridge> GetVideoLayerBridge() const { return m_videoLayerBridge; }
+   void RegisterVideoLayerBridge(std::shared_ptr<CVideoLayerBridge> bridge)
+   {
