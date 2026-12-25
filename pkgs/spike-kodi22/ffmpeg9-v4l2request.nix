@@ -48,6 +48,17 @@ let
       udev
       libdrm
     ];
+    # Les deux hunks `get_format()` de libavcodec/hevc/hevcdec.c (YUV420P et
+    # YUV444P) doivent proposer AV_PIX_FMT_DRM_PRIME : sans eux,
+    # HW_CONFIG_HWACCEL suffit a rendre le gate hwconfig vert alors que
+    # DRM_PRIME n'est plus propose au decodage HEVC.
+    postPatch = (old.postPatch or "") + ''
+      n=$(grep -c '^[[:space:]]*\*fmt++ = AV_PIX_FMT_DRM_PRIME;$' libavcodec/hevc/hevcdec.c || true)
+      if [ "$n" -ne 2 ]; then
+        echo "attendu 2 *fmt++ = AV_PIX_FMT_DRM_PRIME dans libavcodec/hevc/hevcdec.c, trouve $n" >&2
+        exit 1
+      fi
+    '';
   });
 
   hwconfigTest =
@@ -58,7 +69,7 @@ let
       }
       ''
         ${stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
-          ${../ffmpeg-v4l2request/test-hwconfig.c} -o check \
+          ${./test-hwconfig.c} -o check \
           $(pkg-config --cflags --libs libavcodec libavutil)
         ./check | tee "$out"
       '';

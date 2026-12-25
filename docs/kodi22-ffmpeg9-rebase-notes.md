@@ -341,3 +341,53 @@ renforcement des gardes) :
    `0004` etant un simple offset) sont reecrits et verifies `fuzz=0` ; le garde
    `0015` de `de9c737` etait inverse et a ete corrige, puis les gardes `0005`/
    `0015` ont ete renforcees.
+
+## 5. Revue externe Claude et fermeture de l'angle mort du gate
+
+- **Attribution CI** : le run **51832107838** (`success`, `gh run view
+  51832107838 --json headSha` → `cd70a0878315c1367f01789df219106a93a2f763`)
+  appartient au commit **`cd70a087`**, pas a `592752e5`. Le patch FFmpeg
+  `pkgs/spike-kodi22/ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch`
+  n'a **pas change** entre `cd70a087` et `592752e5`
+  (`git diff --stat cd70a087..592752e -- pkgs/spike-kodi22/ffmpeg9-patches/` : vide).
+- **Verdict Claude (revue externe, 2026-12-25)** : **OK** sur le patch
+  FFmpeg 9.0.2 a `592752e5` (3 fichiers, +3/-4, aucun ecart de code ;
+  confirme `%zu`, les 4 hunks `libavcodec/hevc/hevcdec.c`, les invariants
+  T0-T22 / AFBC / DRM_PRIME sur les 5 codecs). Aucune correction de code requise.
+- **Angle mort du gate ferme** (actions 1 et 2 de la revue) :
+  - `pkgs/spike-kodi22/test-hwconfig.c` (utilise par
+    `pkgs/spike-kodi22/ffmpeg9-v4l2request.nix:72`, `checks.*.ffmpeg9-hwconfig`)
+    sonde desormais les **5 codecs** `h264`, `hevc`, `mpeg2`, `vp8`, `vp9`
+    (au lieu de `h264`/`hevc` seuls). Le fichier livre
+    `pkgs/ffmpeg-v4l2request/test-hwconfig.c` reste intact.
+  - `postPatch` de `pkgs/spike-kodi22/ffmpeg9-v4l2request.nix:56-62` exige
+    exactement **2** `*fmt++ = AV_PIX_FMT_DRM_PRIME;` dans
+    `libavcodec/hevc/hevcdec.c` (les deux hunks `get_format()`), en plus de
+    `HW_CONFIG_HWACCEL` : sans cette garde, `test-hwconfig` restait vert alors
+    que `DRM_PRIME` n'etait plus propose au decodage HEVC.
+  - Corrections de commentaires : `pkgs/spike-kodi22/ffmpeg9.nix:3-4`
+    (21 hunks = 17 rejetes + 4 ignores), `flake.nix:139` (14 patchs Kodi).
+
+### 5.1 Reduction du perimetre SWIG 4.5.1 (avant run CI final)
+
+Le premier essai (`592752e`, `kodi22PkgsFor` avec `swig = 4.5.1` dans toute
+l'instance nixpkgs + override `libapparmor`) faisait reconstruire la chaine
+`swig → libcap-ng → util-linux-minimal → python3 → python3-env → ninja/llvm →
+systemd → samba` : **4028 derivations** dans la closure, dont `llvm-21.1.8`
+(4810 objets C++, > 2 h sous emulation x86 et incompatible avec le
+`timeout-minutes: 150` du job CI ARM). Diagnostic par
+`nix why-depends --derivation` / comparaison des references de drv.
+
+Remplacement local (sans toucher au pin global ni aux paquets livres) :
+- `flake.nix:25-43` : `swig451For` construit uniquement
+  `pkgs/spike-kodi22/swig-4.5.1.nix` ; l'instance `pkgsFor` reste sur
+  `swig-4.4.1`, donc `libapparmor` et le reste de la closure restent au cache
+  (plus besoin de l'override `%new_copy_array`).
+- `flake.nix:131-135` : `swig = swig451For system` passe au package spike.
+- `pkgs/spike-kodi22/default.nix:251-257` : `cmakeFlags` filtre
+  `-DSWIG_EXECUTABLE=` de `kodi-gbm` (`unwrapped.nix:432`) et pointe
+  `-DSWIG_EXECUTABLE=${swig}/bin/swig`.
+- `nix build --dry-run .#packages.x86_64-linux.kodi-22-spike` :
+  **2 derivations a construire** (`ffmpeg9-v4l2request-spike` pour le nouveau
+  `postPatch`, `kodi-22-spike`), contre ~4000 ; `nixfmt --check` : `EXIT=0`.
+

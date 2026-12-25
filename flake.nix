@@ -22,37 +22,27 @@
           overlays = [ self.overlays.default ];
         };
 
-      # Instance nixpkgs réservée à `kodi-22-spike` : overlay local qui
-      # remplace UNIQUEMENT `swig` par 4.5.1 (xbmc/interfaces/swig/CMakeLists.txt:8
-      # exige >= 4.5.0, le pin partagé cd4ea8d5 fournit 4.4.1). La recette est
-      # importée de nixpkgs c8885d2a sans basculer le flake sur 26.11 : le pin
-      # global, les paquets livrés 21.3 / FFmpeg 6.1.6 et le cache restent
-      # inchangés. `-DENABLE_INTERNAL_SWIG=ON` déclencherait un téléchargement
-      # réseau (FindSWIG.cmake:39-64), interdit en sandbox Nix.
-      kodi22PkgsFor =
+      # SWIG 4.5.1 pour le spike Kodi 22 uniquement : `xbmc/interfaces/swig/
+      # CMakeLists.txt:8` exige >= 4.5.0, le pin partage cd4ea8d5 fournit 4.4.1.
+      # La recette est importée de nixpkgs c8885d2a sans basculer le flake sur
+      # 26.11 : le pin global, les paquets livrés 21.3 / FFmpeg 6.1.6 et le
+      # cache restent inchangés. `-DENABLE_INTERNAL_SWIG=ON` déclencherait un
+      # téléchargement réseau (FindSWIG.cmake:39-64), interdit en sandbox Nix.
+      #
+      # Injecté UNIQUEMENT via `-DSWIG_EXECUTABLE` dans `kodi-22-spike` : un
+      # overlay sur `swig` dans l'instance nixpkgs entière ferait reconstruire
+      # libcap-ng → util-linux → python3 → systemd → llvm (~4000 drv, > 2 h
+      # sous émulation et hors du timeout CI ARM de 150 min). Ici `libapparmor`
+      # et tout le reste de la closure restent sur SWIG 4.4.1 et le cache
+      # partagé, sans override `%new_copy_array`.
+      swig451For =
         system:
-        import nixpkgs {
+        (import nixpkgs {
           inherit system;
-          overlays = [
-            self.overlays.default
-            (final: prev: {
-              swig = final.callPackage ./pkgs/spike-kodi22/swig-4.5.1.nix { };
-              # SWIG 4.5.1 a retire la macro interne `%new_copy_array`
-              # (typemaps/swigmacros.swg:47) encore utilisee par
-              # libapparmor 4.1.7 `swig/SWIG/libapparmor.i:146` pour les
-              # bindings Perl/Python : `error: expected expression before '%' token`.
-              # `%new_array` + memcpy preserve l'allocation liberee par
-              # `%delete_array` du typemap freearg. Override local au spike.
-              libapparmor = (prev.libapparmor.override { swig = final.swig; }).overrideAttrs (old: {
-                postPatch = (old.postPatch or "") + ''
-                  substituteInPlace swig/SWIG/libapparmor.i \
-                    --replace-fail '$1 = %new_copy_array(con_ptr, con_len+1, char);' \
-                      '$1 = (char *)memcpy(%new_array(con_len+1, char), con_ptr, con_len+1);'
-                '';
-              });
-            })
-          ];
-        };
+          overlays = [ self.overlays.default ];
+        }).callPackage
+          ./pkgs/spike-kodi22/swig-4.5.1.nix
+          { };
 
       # Paquets système élagués (pipewire, wlroots, v4l-utils, ffmpeg-headless)
       # — même instance que celle de l'image kiosque.
@@ -136,14 +126,15 @@
           # ffmpeg-9-spike est la base nue (sans serie v4l2-request) ;
           # ffmpeg-9-v4l2request-spike porte la serie 0001-0010 rebasee et
           # adaptée aux internes 9.0, avec T0-T22 et le gate hwconfig.
-          # kodi-22-spike n'integre que les 7 patchs verifies applicables sur
+          # kodi-22-spike n'integre que les 14 patchs Kodi verifies applicables sur
           # 22.0rc2-Piers. Voir docs/kodi22-ffmpeg9-rebase-notes.md.
           ffmpeg-9-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9.nix { };
           ffmpeg-9-v4l2request-spike =
             (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9-v4l2request.nix
               { };
-          kodi-22-spike = (kodi22PkgsFor system).callPackage ./pkgs/spike-kodi22 {
+          kodi-22-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22 {
             ffmpeg = self.packages.${system}.ffmpeg-9-v4l2request-spike;
+            swig = swig451For system;
           };
         }
       );

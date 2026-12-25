@@ -31,6 +31,7 @@
   libsysprof-capture,
   meson,
   ninja,
+  swig,
 }:
 let
   # fetchzip (et non fetchurl) : nixpkgs `unwrapped.nix` construit son outil
@@ -245,5 +246,13 @@ in
   nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
     meson
     ninja
+  ];
+
+  # `kodi-gbm` 21.3 (unwrapped.nix:432) pointe `-DSWIG_EXECUTABLE` sur
+  # `buildPackages.swig` 4.4.1 ; Kodi 22 (xbmc/interfaces/swig/CMakeLists.txt:8)
+  # exige >= 4.5.0. On remplace UNIQUEMENT ce drapeau, sans toucher `swig` dans
+  # l'instance nixpkgs (sinon ~4000 paquets de la closure seraient reconstruits).
+  cmakeFlags = builtins.filter (f: !lib.hasPrefix "-DSWIG_EXECUTABLE=" f) (old.cmakeFlags or [ ]) ++ [
+    "-DSWIG_EXECUTABLE=${swig}/bin/swig"
   ];
 }))
