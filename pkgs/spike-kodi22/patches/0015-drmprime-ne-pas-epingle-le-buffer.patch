@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Meh <meh@acer-aspire>
+Subject: [PATCH] drmprime: ne pas epinger le buffer affiche
+
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+@@ -176,9 +176,15 @@
+ 
+ bool CRendererDRMPRIME::NeedBuffer(int index)
+ {
+-  if (m_iLastRenderBuffer == index)
+-    return true;
++  (void)index;
+ 
++  // Le plan video natif est programme par atomic commit : apres le flip, le
++  // tampon n'est ni lu ni ecrit par le GPU. Le garder epingle ici ne fait que
++  // priver CRenderManager d'un slot libre et fait tomber OutputPicture dans
++  // son timeout de 50 ms (~15 images/s mesurees sur H618). Le patch 0011
++  // attend deja la fence de flip dans VideoLayerBridgeDRMPRIME::Acquire()
++  // avant de restituer le tampon au decodeur : la duree de vie est assuree
++  // sans cette retenue supplementaire.
+   return false;
+ }
+ 
