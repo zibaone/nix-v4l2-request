@@ -87,11 +87,16 @@ qu'en 21.3), donc aucun obstacle côté Kodi.
 
 ## 3. Inventaire FFmpeg — patch par patch
 
-Base testée : FFmpeg 9.0.2 vanille. `0001` échoue sur 17 hunks répartis dans
-`configure` (6), `libavcodec/Makefile` (5), `h264_slice.c` (1), `hwaccels.h` (3),
-`hwconfig.h` (1), `vp9.c` (1), et `libavcodec/hevcdec.c` est absent (2 hunks) ;
-aucun des patchs `0002`–`0010` ne s'applique seul avant le rebase de
-`0001` (ils modifient les fichiers créés ou patchés par `0001`).
+Base testée : FFmpeg 9.0.2 vanille. En application directe, `0001` échoue sur
+**21 hunks concernés** (17 rejetés + 4 ignorés, mesurés en rebase 3 voies par
+Claude le 2026-12-25) : `configure`, `libavcodec/Makefile`, `h264_slice.c`,
+`hwaccels.h`, `hwconfig.h`, `vp9.c`, et `libavcodec/hevcdec.c` **absent** →
+`libavcodec/hevc/hevcdec.c`. Le décompte initial de « 17 hunks » ne comptait pas
+les 4 hunks ignorés ; en rebase 3 voies, toute la série `0001`–`0010` passe avec
+2 conflits triviaux, le travail réel étant l'adaptation des fichiers *nouveaux*
+aux structures internes 9.0 (notamment HEVC). Aucun des patchs `0002`–`0010` ne
+s'applique seul avant le rebase de `0001` (ils modifient les fichiers créés ou
+patchés par `0001`).
 
 | Patch | Rôle | Statut sur 9.0.2 | Cause précise / travail | Effort |
 |---|---|---|---|---|
