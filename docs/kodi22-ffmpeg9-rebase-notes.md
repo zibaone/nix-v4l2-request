@@ -121,11 +121,31 @@ gardes `postPatch` ont ete executees sur cet arbre.
 `kodi-22-spike` est lie sur `ffmpeg-9-v4l2request-spike` (Kodi 22 `FindFFMPEG.cmake:302`
 exige `REQUIRED_FFMPEG_VERSION 9.0.2`, libavcodec 63).
 
-### Bloquant / limite documentee
+### Premier bloquant reel du build Kodi 22 (x86_64, sans materiel)
 
-Les 14 patchs Kodi s'appliquent sans fuzz et les gardes `postPatch` sont verifiees,
-mais **aucun build complet de Kodi 22 ni validation materielle 4K30 .28 n'est
-revendique** (voir la fin de cette note pour le resultat reel du build x86 tente).
+`nix build -L .#packages.x86_64-linux.kodi-22-spike` : les 14 patchs et toutes
+les gardes `postPatch` passent, CMake configure jusqu'a `CMakeLists.txt:303`, puis
+echoue sur la dependance CrossGUID heritee des `cmakeFlags` de nixpkgs 21.3 :
+
+```text
+kodi> Package 'expat', required by 'fontconfig', not found   (x16)
+kodi> CMake Error at cmake/modules/FindCrossGUID.cmake:102 (message):
+kodi>   CrossGUID libraries were not found.  You may want to use
+kodi>   -DENABLE_INTERNAL_CROSSGUID=ON
+kodi> Call Stack (most recent call first):
+kodi>   cmake/scripts/common/Macros.cmake:383 (find_package)
+kodi>   cmake/scripts/common/Macros.cmake:395 (find_package_with_ver)
+kodi>   CMakeLists.txt:303 (core_require_dep)
+error: Cannot build '/nix/store/pyibjw7dczx4qav6zj2lb0fx3zpa8vwi-kodi-22.0rc2-Piers.drv'.
+       Reason: builder failed with exit code 1.
+```
+
+C'est un blocage d'integration Nix (closure `cmakeFlags`/`buildInputs` de
+`kodi-gbm` 21.3 face a `FindCrossGUID.cmake:102` + `expat.pc` de `fontconfig`),
+pas un patch force : on s'arrete ici. La correction necessaire est de passer
+`-DENABLE_INTERNAL_CROSSGUID=ON` (ou d'ajouter `crossguid` et `expat` a la
+closure du paquet spike) avant de relancer le build Kodi 22 complet, puis le
+banc H618 4K30 .28.
 
 ## 3. Invariants preservés
 
