@@ -1,0 +1,4730 @@
+diff --git a/configure b/configure
+index 374bd5c..6594a67 100755
+--- a/configure
++++ b/configure
+@@ -291,6 +291,7 @@ External library support:
+   --enable-libtorch        enable Torch as one DNN backend [no]
+   --enable-libtwolame      enable MP2 encoding via libtwolame [no]
+   --enable-libuavs3d       enable AVS3 decoding via libuavs3d [no]
++  --enable-libudev         enable libudev [no]
+   --enable-libv4l2         enable libv4l2/v4l-utils [no]
+   --enable-libvidstab      enable video stabilization using vid.stab [no]
+   --enable-libvmaf         enable vmaf filter via libvmaf [no]
+@@ -364,6 +365,7 @@ External library support:
+   --disable-nvenc          disable Nvidia video encoding code [autodetect]
+   --enable-rkmpp           enable Rockchip Media Process Platform code [no]
+   --disable-v4l2-m2m       disable V4L2 mem2mem code [autodetect]
++  --enable-v4l2-request    enable V4L2 request API code [no]
+   --disable-vaapi          disable Video Acceleration API (mainly Unix/Intel) code [autodetect]
+   --disable-vdpau          disable Nvidia Video Decode and Presentation API for Unix code [autodetect]
+   --disable-videotoolbox   disable VideoToolbox code [autodetect]
+@@ -2136,6 +2138,7 @@ EXTERNAL_LIBRARY_LIST="
+     libtorch
+     libtwolame
+     libuavs3d
++    libudev
+     libv4l2
+     libvmaf
+     libvorbis
+@@ -2200,6 +2203,7 @@ HWACCEL_LIBRARY_LIST="
+     libvpl
+     mmal
+     opencl
++    v4l2_request
+ "
+ 
+ DOCUMENT_LIST="
+@@ -3398,6 +3402,7 @@ dxva2_deps="dxva2api_h DXVA2_ConfigPictureDecode ole32 user32"
+ ffnvcodec_deps_any="libdl LoadLibrary"
+ mediacodec_deps="android mediandk pthreads"
+ nvdec_deps="ffnvcodec"
++v4l2_request_deps="linux_videodev2_h linux_media_h v4l2_timeval_to_ns libdrm libudev"
+ vaapi_x11_deps="xlib_x11"
+ videotoolbox_hwaccel_deps="videotoolbox pthreads"
+ videotoolbox_hwaccel_extralibs="-framework QuartzCore"
+@@ -3442,6 +3447,8 @@ h264_dxva2_hwaccel_deps="dxva2"
+ h264_dxva2_hwaccel_select="h264_decoder"
+ h264_nvdec_hwaccel_deps="nvdec"
+ h264_nvdec_hwaccel_select="h264_decoder"
++h264_v4l2request_hwaccel_deps="v4l2_request h264_v4l2_request"
++h264_v4l2request_hwaccel_select="h264_decoder"
+ h264_vaapi_hwaccel_deps="vaapi"
+ h264_vaapi_hwaccel_select="h264_decoder"
+ h264_vdpau_hwaccel_deps="vdpau"
+@@ -3460,6 +3467,8 @@ hevc_dxva2_hwaccel_deps="dxva2 DXVA_PicParams_HEVC"
+ hevc_dxva2_hwaccel_select="hevc_decoder"
+ hevc_nvdec_hwaccel_deps="nvdec"
+ hevc_nvdec_hwaccel_select="hevc_decoder"
++hevc_v4l2request_hwaccel_deps="v4l2_request hevc_v4l2_request"
++hevc_v4l2request_hwaccel_select="hevc_decoder"
+ hevc_vaapi_hwaccel_deps="vaapi VAPictureParameterBufferHEVC"
+ hevc_vaapi_hwaccel_select="hevc_decoder"
+ hevc_vdpau_hwaccel_deps="vdpau VdpPictureInfoHEVC"
+@@ -3488,6 +3497,8 @@ mpeg2_dxva2_hwaccel_deps="dxva2"
+ mpeg2_dxva2_hwaccel_select="mpeg2video_decoder"
+ mpeg2_nvdec_hwaccel_deps="nvdec"
+ mpeg2_nvdec_hwaccel_select="mpeg2video_decoder"
++mpeg2_v4l2request_hwaccel_deps="v4l2_request mpeg2_v4l2_request"
++mpeg2_v4l2request_hwaccel_select="mpeg2video_decoder"
+ mpeg2_vaapi_hwaccel_deps="vaapi"
+ mpeg2_vaapi_hwaccel_select="mpeg2video_decoder"
+ mpeg2_vdpau_hwaccel_deps="vdpau"
+@@ -3526,6 +3537,8 @@ vc1_vdpau_hwaccel_deps="vdpau"
+ vc1_vdpau_hwaccel_select="vc1_decoder"
+ vp8_nvdec_hwaccel_deps="nvdec"
+ vp8_nvdec_hwaccel_select="vp8_decoder"
++vp8_v4l2request_hwaccel_deps="v4l2_request vp8_v4l2_request"
++vp8_v4l2request_hwaccel_select="vp8_decoder"
+ vp8_vaapi_hwaccel_deps="vaapi"
+ vp8_vaapi_hwaccel_select="vp8_decoder"
+ vp9_d3d11va_hwaccel_deps="d3d11va DXVA_PicParams_VP9"
+@@ -3538,6 +3551,8 @@ vp9_dxva2_hwaccel_deps="dxva2 DXVA_PicParams_VP9"
+ vp9_dxva2_hwaccel_select="vp9_decoder"
+ vp9_nvdec_hwaccel_deps="nvdec"
+ vp9_nvdec_hwaccel_select="vp9_decoder"
++vp9_v4l2request_hwaccel_deps="v4l2_request"
++vp9_v4l2request_hwaccel_select="vp9_decoder"
+ vp9_vaapi_hwaccel_deps="vaapi VADecPictureParameterBufferVP9_bit_depth"
+ vp9_vaapi_hwaccel_select="vp9_decoder"
+ vp9_vdpau_hwaccel_deps="vdpau VdpPictureInfoVP9"
+@@ -7453,6 +7468,7 @@ enabled libtwolame        && require libtwolame twolame.h twolame_init -ltwolame
+                              { check_lib libtwolame twolame.h twolame_encode_buffer_float32_interleaved -ltwolame ||
+                                die "ERROR: libtwolame must be installed and version must be >= 0.3.10"; }
+ enabled libuavs3d         && require_pkg_config libuavs3d "uavs3d >= 1.1.41" uavs3d.h uavs3d_decode
++enabled libudev           && require_pkg_config libudev libudev libudev.h udev_new
+ enabled libv4l2           && require_pkg_config libv4l2 libv4l2 libv4l2.h v4l2_ioctl
+ enabled libvidstab        && require_pkg_config libvidstab "vidstab >= 0.98" vid.stab/libvidstab.h vsMotionDetectInit
+ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvmaf.h vmaf_init
+@@ -7560,6 +7576,10 @@ enabled rkmpp             && { require_pkg_config rkmpp "rockchip_mpp >= 1.3.8"
+                                { enabled libdrm ||
+                                  die "ERROR: rkmpp requires --enable-libdrm"; }
+                              }
++enabled v4l2_request      && { enabled libdrm ||
++                               die "ERROR: v4l2-request requires --enable-libdrm"; } &&
++                             { enabled libudev ||
++                               die "ERROR: v4l2-request requires --enable-libudev"; }
+ enabled vapoursynth       && require_headers "vapoursynth/VSScript4.h vapoursynth/VapourSynth4.h"
+ 
+ if enabled gcrypt; then
+@@ -7651,6 +7671,13 @@ if enabled v4l2_m2m; then
+     check_cc vp9_v4l2_m2m linux/videodev2.h "int i = V4L2_PIX_FMT_VP9;"
+ fi
+ 
++check_func_headers "linux/media.h linux/videodev2.h" v4l2_timeval_to_ns
++check_cc h264_v4l2_request linux/videodev2.h "int i = V4L2_PIX_FMT_H264_SLICE;"
++check_cc hevc_v4l2_request linux/videodev2.h "int i = V4L2_PIX_FMT_HEVC_SLICE;"
++check_cc mpeg2_v4l2_request linux/videodev2.h "int i = V4L2_PIX_FMT_MPEG2_SLICE;"
++check_cc vp8_v4l2_request linux/videodev2.h "int i = V4L2_PIX_FMT_VP8_FRAME;"
++check_cc vp9_v4l2_request linux/videodev2.h "int i = V4L2_PIX_FMT_VP9_FRAME;"
++
+ check_headers sys/videoio.h
+ test_code cc sys/videoio.h "struct v4l2_frmsizeenum vfse; vfse.discrete.width = 0;" && enable_sanitized struct_v4l2_frmivalenum_discrete
+ 
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index 95ba308..9d8a0fb 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -27,6 +27,8 @@ HEADERS = ac3_parser.h                                                  \
+           videotoolbox.h                                                \
+           vorbis_parser.h                                               \
+ 
++HEADERS += v4l2_request_afbc.h
++
+ OBJS = ac3_parser.o                                                     \
+        adts_parser.o                                                    \
+        allcodecs.o                                                      \
+@@ -185,6 +187,7 @@ OBJS-$(CONFIG_VIDEODSP)                += videodsp.o
+ OBJS-$(CONFIG_VP3DSP)                  += vp3dsp.o
+ OBJS-$(CONFIG_VP8DSP)                  += vp8dsp.o
+ OBJS-$(CONFIG_V4L2_M2M)                += v4l2_m2m.o v4l2_context.o v4l2_buffers.o v4l2_fmt.o
++OBJS-$(CONFIG_V4L2_REQUEST)            += v4l2_request.o
+ OBJS-$(CONFIG_WMA_FREQS)               += wma_freqs.o
+ OBJS-$(CONFIG_WMV2DSP)                 += wmv2dsp.o
+ 
+@@ -1061,6 +1064,7 @@ OBJS-$(CONFIG_H264_DXVA2_HWACCEL)         += dxva2_h264.o
+ OBJS-$(CONFIG_H264_D3D12VA_HWACCEL)       += dxva2_h264.o d3d12va_h264.o
+ OBJS-$(CONFIG_H264_NVDEC_HWACCEL)         += nvdec_h264.o
+ OBJS-$(CONFIG_H264_QSV_HWACCEL)           += qsvdec.o
++OBJS-$(CONFIG_H264_V4L2REQUEST_HWACCEL)   += v4l2_request_h264.o
+ OBJS-$(CONFIG_H264_VAAPI_HWACCEL)         += vaapi_h264.o
+ OBJS-$(CONFIG_H264_VDPAU_HWACCEL)         += vdpau_h264.o
+ OBJS-$(CONFIG_H264_VIDEOTOOLBOX_HWACCEL)  += videotoolbox.o
+@@ -1070,6 +1074,7 @@ OBJS-$(CONFIG_HEVC_DXVA2_HWACCEL)         += dxva2_hevc.o
+ OBJS-$(CONFIG_HEVC_D3D12VA_HWACCEL)       += dxva2_hevc.o d3d12va_hevc.o
+ OBJS-$(CONFIG_HEVC_NVDEC_HWACCEL)         += nvdec_hevc.o
+ OBJS-$(CONFIG_HEVC_QSV_HWACCEL)           += qsvdec.o
++OBJS-$(CONFIG_HEVC_V4L2REQUEST_HWACCEL)   += v4l2_request_hevc.o
+ OBJS-$(CONFIG_HEVC_VAAPI_HWACCEL)         += vaapi_hevc.o h265_profile_level.o
+ OBJS-$(CONFIG_HEVC_VDPAU_HWACCEL)         += vdpau_hevc.o h265_profile_level.o
+ OBJS-$(CONFIG_HEVC_VULKAN_HWACCEL)        += vulkan_decode.o vulkan_hevc.o
+@@ -1083,6 +1088,7 @@ OBJS-$(CONFIG_MPEG2_DXVA2_HWACCEL)        += dxva2_mpeg2.o
+ OBJS-$(CONFIG_MPEG2_D3D12VA_HWACCEL)      += dxva2_mpeg2.o d3d12va_mpeg2.o
+ OBJS-$(CONFIG_MPEG2_NVDEC_HWACCEL)        += nvdec_mpeg12.o
+ OBJS-$(CONFIG_MPEG2_QSV_HWACCEL)          += qsvdec.o
++OBJS-$(CONFIG_MPEG2_V4L2REQUEST_HWACCEL)  += v4l2_request_mpeg2.o
+ OBJS-$(CONFIG_MPEG2_VAAPI_HWACCEL)        += vaapi_mpeg2.o
+ OBJS-$(CONFIG_MPEG2_VDPAU_HWACCEL)        += vdpau_mpeg12.o
+ OBJS-$(CONFIG_MPEG2_VIDEOTOOLBOX_HWACCEL) += videotoolbox.o
+@@ -1098,11 +1104,13 @@ OBJS-$(CONFIG_VC1_QSV_HWACCEL)            += qsvdec.o
+ OBJS-$(CONFIG_VC1_VAAPI_HWACCEL)          += vaapi_vc1.o
+ OBJS-$(CONFIG_VC1_VDPAU_HWACCEL)          += vdpau_vc1.o
+ OBJS-$(CONFIG_VP8_NVDEC_HWACCEL)          += nvdec_vp8.o
++OBJS-$(CONFIG_VP8_V4L2REQUEST_HWACCEL)    += v4l2_request_vp8.o
+ OBJS-$(CONFIG_VP8_VAAPI_HWACCEL)          += vaapi_vp8.o
+ OBJS-$(CONFIG_VP9_D3D11VA_HWACCEL)        += dxva2_vp9.o
+ OBJS-$(CONFIG_VP9_DXVA2_HWACCEL)          += dxva2_vp9.o
+ OBJS-$(CONFIG_VP9_D3D12VA_HWACCEL)        += dxva2_vp9.o d3d12va_vp9.o
+ OBJS-$(CONFIG_VP9_NVDEC_HWACCEL)          += nvdec_vp9.o
++OBJS-$(CONFIG_VP9_V4L2REQUEST_HWACCEL)    += v4l2_request_vp9.o
+ OBJS-$(CONFIG_VP9_VAAPI_HWACCEL)          += vaapi_vp9.o
+ OBJS-$(CONFIG_VP9_VDPAU_HWACCEL)          += vdpau_vp9.o
+ OBJS-$(CONFIG_VP9_VIDEOTOOLBOX_HWACCEL)   += videotoolbox_vp9.o
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index d6b4424..80060fd 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -790,6 +790,7 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+                      (CONFIG_H264_D3D11VA_HWACCEL * 2) + \
+                      CONFIG_H264_D3D12VA_HWACCEL + \
+                      CONFIG_H264_NVDEC_HWACCEL + \
++                     CONFIG_H264_V4L2REQUEST_HWACCEL + \
+                      CONFIG_H264_VAAPI_HWACCEL + \
+                      CONFIG_H264_VIDEOTOOLBOX_HWACCEL + \
+                      CONFIG_H264_VDPAU_HWACCEL + \
+@@ -813,6 +814,9 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+         if (h->avctx->colorspace != AVCOL_SPC_RGB)
+             *fmt++ = AV_PIX_FMT_VIDEOTOOLBOX;
+ #endif
++#if CONFIG_H264_V4L2REQUEST_HWACCEL
++        *fmt++ = AV_PIX_FMT_DRM_PRIME;
++#endif
+ #if CONFIG_H264_VULKAN_HWACCEL
+         *fmt++ = AV_PIX_FMT_VULKAN;
+ #endif
+@@ -874,6 +878,9 @@ static enum AVPixelFormat get_pixel_format(H264Context *h, int force_callback)
+ #if CONFIG_H264_VIDEOTOOLBOX_HWACCEL
+         if (h->avctx->colorspace != AVCOL_SPC_RGB)
+             *fmt++ = AV_PIX_FMT_VIDEOTOOLBOX;
++#endif
++#if CONFIG_H264_V4L2REQUEST_HWACCEL
++        *fmt++ = AV_PIX_FMT_DRM_PRIME;
+ #endif
+         if (CHROMA444(h)) {
+             if (h->avctx->colorspace == AVCOL_SPC_RGB)
+@@ -1706,7 +1713,7 @@ static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
+     unsigned int slice_type, tmp, i;
+     int field_pic_flag, bottom_field_flag;
+     int first_slice = sl == h->slice_ctx && !h->current_slice;
+-    int picture_structure;
++    int picture_structure, pos;
+ 
+     if (first_slice)
+         av_assert0(!h->setup_finished);
+@@ -1797,6 +1804,7 @@ static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
+ 
+     sl->poc_lsb = 0;
+     sl->delta_poc_bottom = 0;
++    pos = sl->gb.index;
+     if (sps->poc_type == 0) {
+         sl->poc_lsb = get_bits(&sl->gb, sps->log2_max_poc_lsb);
+ 
+@@ -1812,6 +1820,8 @@ static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
+             sl->delta_poc[1] = get_se_golomb(&sl->gb);
+     }
+ 
++    sl->pic_order_cnt_bit_size = sl->gb.index - pos;
++
+     sl->redundant_pic_count = 0;
+     if (pps->redundant_pic_cnt_present)
+         sl->redundant_pic_count = get_ue_golomb(&sl->gb);
+@@ -1850,9 +1860,11 @@ static int h264_slice_header_parse(const H264Context *h, H264SliceContext *sl,
+ 
+     sl->explicit_ref_marking = 0;
+     if (nal->ref_idc) {
++        pos = sl->gb.index;
+         ret = ff_h264_decode_ref_pic_marking(sl, &sl->gb, nal, h->avctx);
+         if (ret < 0 && (h->avctx->err_recognition & AV_EF_EXPLODE))
+             return AVERROR_INVALIDDATA;
++        sl->ref_pic_marking_bit_size = sl->gb.index - pos;
+     }
+ 
+     if (sl->slice_type_nos != AV_PICTURE_TYPE_I && pps->cabac) {
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index ca65df2..e77fd6d 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -1143,6 +1143,9 @@ const FFCodec ff_h264_decoder = {
+ #if CONFIG_H264_VIDEOTOOLBOX_HWACCEL
+                                HWACCEL_VIDEOTOOLBOX(h264),
+ #endif
++#if CONFIG_H264_V4L2REQUEST_HWACCEL
++                               HWACCEL_V4L2REQUEST(h264),
++#endif
+ #if CONFIG_H264_VULKAN_HWACCEL
+                                HWACCEL_VULKAN(h264),
+ #endif
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index 74fd09d..33d7886 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -322,6 +322,7 @@ typedef struct H264SliceContext {
+     MMCO mmco[H264_MAX_MMCO_COUNT];
+     int  nb_mmco;
+     int explicit_ref_marking;
++    int ref_pic_marking_bit_size;
+ 
+     int frame_num;
+     int idr_pic_id;
+@@ -330,6 +331,7 @@ typedef struct H264SliceContext {
+     int delta_poc[2];
+     int curr_pic_num;
+     int max_pic_num;
++    int pic_order_cnt_bit_size;
+ } H264SliceContext;
+ 
+ /**
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index a3be41a..6e74428 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -566,6 +566,7 @@ static enum AVPixelFormat get_format(HEVCContext *s, const HEVCSPS *sps)
+                      CONFIG_HEVC_D3D11VA_HWACCEL * 2 + \
+                      CONFIG_HEVC_D3D12VA_HWACCEL + \
+                      CONFIG_HEVC_NVDEC_HWACCEL + \
++                     CONFIG_HEVC_V4L2REQUEST_HWACCEL + \
+                      CONFIG_HEVC_VAAPI_HWACCEL + \
+                      CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL + \
+                      CONFIG_HEVC_VDPAU_HWACCEL + \
+@@ -602,6 +603,9 @@ static enum AVPixelFormat get_format(HEVCContext *s, const HEVCSPS *sps)
+ #if CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL
+         *fmt++ = AV_PIX_FMT_VIDEOTOOLBOX;
+ #endif
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++        *fmt++ = AV_PIX_FMT_DRM_PRIME;
++#endif
+ #if CONFIG_HEVC_VULKAN_HWACCEL
+         *fmt++ = AV_PIX_FMT_VULKAN;
+ #endif
+@@ -631,6 +635,9 @@ static enum AVPixelFormat get_format(HEVCContext *s, const HEVCSPS *sps)
+ #endif
+ #if CONFIG_HEVC_NVDEC_HWACCEL
+         *fmt++ = AV_PIX_FMT_CUDA;
++#endif
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++        *fmt++ = AV_PIX_FMT_DRM_PRIME;
+ #endif
+         break;
+     case AV_PIX_FMT_YUV444P:
+@@ -4282,6 +4289,9 @@ const FFCodec ff_hevc_decoder = {
+ #if CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL
+                                HWACCEL_VIDEOTOOLBOX(hevc),
+ #endif
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++                               HWACCEL_V4L2REQUEST(hevc),
++#endif
+ #if CONFIG_HEVC_VULKAN_HWACCEL
+                                HWACCEL_VULKAN(hevc),
+ #endif
+diff --git a/libavcodec/hwaccels.h b/libavcodec/hwaccels.h
+index 4f8da46..ead3a4a 100644
+--- a/libavcodec/hwaccels.h
++++ b/libavcodec/hwaccels.h
+@@ -39,6 +39,7 @@ extern const struct FFHWAccel ff_h264_d3d12va_hwaccel;
+ extern const struct FFHWAccel ff_h264_dxva2_hwaccel;
+ extern const struct FFHWAccel ff_h264_nvdec_hwaccel;
+ extern const struct FFHWAccel ff_h264_vaapi_hwaccel;
++extern const struct FFHWAccel ff_h264_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_h264_vdpau_hwaccel;
+ extern const struct FFHWAccel ff_h264_videotoolbox_hwaccel;
+ extern const struct FFHWAccel ff_h264_vulkan_hwaccel;
+@@ -47,6 +48,7 @@ extern const struct FFHWAccel ff_hevc_d3d11va2_hwaccel;
+ extern const struct FFHWAccel ff_hevc_d3d12va_hwaccel;
+ extern const struct FFHWAccel ff_hevc_dxva2_hwaccel;
+ extern const struct FFHWAccel ff_hevc_nvdec_hwaccel;
++extern const struct FFHWAccel ff_hevc_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_hevc_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_hevc_vdpau_hwaccel;
+ extern const struct FFHWAccel ff_hevc_videotoolbox_hwaccel;
+@@ -60,6 +62,7 @@ extern const struct FFHWAccel ff_mpeg2_d3d11va_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_d3d11va2_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_d3d12va_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_dxva2_hwaccel;
++extern const struct FFHWAccel ff_mpeg2_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_nvdec_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_mpeg2_vdpau_hwaccel;
+@@ -79,12 +82,14 @@ extern const struct FFHWAccel ff_vc1_dxva2_hwaccel;
+ extern const struct FFHWAccel ff_vc1_nvdec_hwaccel;
+ extern const struct FFHWAccel ff_vc1_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_vc1_vdpau_hwaccel;
++extern const struct FFHWAccel ff_vp8_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_vp8_nvdec_hwaccel;
+ extern const struct FFHWAccel ff_vp8_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_vp9_d3d11va_hwaccel;
+ extern const struct FFHWAccel ff_vp9_d3d11va2_hwaccel;
+ extern const struct FFHWAccel ff_vp9_d3d12va_hwaccel;
+ extern const struct FFHWAccel ff_vp9_dxva2_hwaccel;
++extern const struct FFHWAccel ff_vp9_v4l2request_hwaccel;
+ extern const struct FFHWAccel ff_vp9_nvdec_hwaccel;
+ extern const struct FFHWAccel ff_vp9_vaapi_hwaccel;
+ extern const struct FFHWAccel ff_vp9_vdpau_hwaccel;
+diff --git a/libavcodec/hwconfig.h b/libavcodec/hwconfig.h
+index ee29ca6..2ae091f 100644
+--- a/libavcodec/hwconfig.h
++++ b/libavcodec/hwconfig.h
+@@ -79,6 +79,8 @@ void ff_hwaccel_uninit(AVCodecContext *avctx);
+     HW_CONFIG_HWACCEL(0, 0, 1, D3D11VA_VLD,  NONE,         ff_ ## codec ## _d3d11va_hwaccel)
+ #define HWACCEL_D3D12VA(codec) \
+     HW_CONFIG_HWACCEL(1, 1, 0, D3D12,        D3D12VA,      ff_ ## codec ## _d3d12va_hwaccel)
++#define HWACCEL_V4L2REQUEST(codec) \
++    HW_CONFIG_HWACCEL(1, 0, 0, DRM_PRIME,    DRM,          ff_ ## codec ## _v4l2request_hwaccel)
+ 
+ #define HW_CONFIG_ENCODER(device, frames, ad_hoc, format, device_type_) \
+     &(const AVCodecHWConfigInternal) { \
+diff --git a/libavcodec/mpeg12dec.c b/libavcodec/mpeg12dec.c
+index 19ad08d..ac9eb64 100644
+--- a/libavcodec/mpeg12dec.c
++++ b/libavcodec/mpeg12dec.c
+@@ -820,6 +820,9 @@ static const enum AVPixelFormat mpeg2_hwaccel_pixfmt_list_420[] = {
+ #endif
+ #if CONFIG_MPEG2_VIDEOTOOLBOX_HWACCEL
+     AV_PIX_FMT_VIDEOTOOLBOX,
++#endif
++#if CONFIG_MPEG2_V4L2REQUEST_HWACCEL
++    AV_PIX_FMT_DRM_PRIME,
+ #endif
+     AV_PIX_FMT_YUV420P,
+     AV_PIX_FMT_NONE
+@@ -2727,6 +2730,9 @@ const FFCodec ff_mpeg2video_decoder = {
+ #endif
+ #if CONFIG_MPEG2_VIDEOTOOLBOX_HWACCEL
+                         HWACCEL_VIDEOTOOLBOX(mpeg2),
++#endif
++#if CONFIG_MPEG2_V4L2REQUEST_HWACCEL
++                        HWACCEL_V4L2REQUEST(mpeg2),
+ #endif
+                         NULL
+                     },
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+new file mode 100644
+index 0000000..c53104f
+--- /dev/null
++++ b/libavcodec/v4l2_request.c
+@@ -0,0 +1,1722 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include <drm_fourcc.h>
++#include <fcntl.h>
++#include <libudev.h>
++#include <linux/media.h>
++#include <stdio.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <sys/types.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "libavutil/mem.h"
++#include "libavutil/time.h"
++#include "decode.h"
++#include "internal.h"
++#include "v4l2_request.h"
++#include "v4l2_request_afbc.h"
++/*
++ * AFBC capture formats. The fourccs are defined by the Allwinner media series
++ * in include/uapi/linux/videodev2.h; the linux-headers a distribution ships
++ * often predate them. Guarding the whole AFBC path with #if defined() then
++ * compiles it out silently and leaves the decoder on the linear P010/NV12
++ * output that the driver documents as too slow for 4K. Define the values
++ * locally instead: they use the same v4l2_fourcc() encoding as the kernel, so
++ * they match at runtime and no header version is required.
++ */
++#ifndef V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '0', '1')
++#endif
++#ifndef V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT
++#define V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT v4l2_fourcc('A', 'S', '1', '2')
++#endif
++
++static const AVClass v4l2_request_context_class = {
++    .class_name = "V4L2RequestContext",
++    .item_name  = av_default_item_name,
++    .version    = LIBAVUTIL_VERSION_INT,
++};
++
++uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    return req ? v4l2_timeval_to_ns(&req->capture.buffer.timestamp) : 0;
++}
++
++int ff_v4l2_request_reset_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    memset(&req->drm, 0, sizeof(AVDRMFrameDescriptor));
++    req->output.used = 0;
++    return 0;
++}
++
++int ff_v4l2_request_append_output_buffer(AVCodecContext *avctx, AVFrame *frame, const uint8_t *data, uint32_t size)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    if (req->output.used + size + (AV_INPUT_BUFFER_PADDING_SIZE * 4) <= req->output.size) {
++        memcpy(req->output.addr + req->output.used, data, size);
++        req->output.used += size;
++    } else {
++        av_log(avctx, AV_LOG_ERROR, "%s: output.used=%u output.size=%u size=%u\n", __func__, req->output.used, req->output.size, size);
++    }
++    return 0;
++}
++
++static int v4l2_request_controls(V4L2RequestContext *ctx, int request_fd, unsigned long type, struct v4l2_ext_control *control, int count)
++{
++    struct v4l2_ext_controls controls = {
++        .controls = control,
++        .count = count,
++        .request_fd = request_fd,
++        .which = (request_fd >= 0) ? V4L2_CTRL_WHICH_REQUEST_VAL : 0,
++    };
++
++    if (!control || !count)
++        return 0;
++
++    return ioctl(ctx->video_fd, type, &controls);
++}
++
++static int v4l2_request_set_controls(V4L2RequestContext *ctx, int request_fd, struct v4l2_ext_control *control, int count)
++{
++    return v4l2_request_controls(ctx, request_fd, VIDIOC_S_EXT_CTRLS, control, count);
++}
++
++int ff_v4l2_request_set_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = v4l2_request_controls(ctx, -1, VIDIOC_S_EXT_CTRLS, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: set controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return ret;
++}
++
++int ff_v4l2_request_get_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = v4l2_request_controls(ctx, -1, VIDIOC_G_EXT_CTRLS, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return ret;
++}
++
++int ff_v4l2_request_query_control(AVCodecContext *avctx, struct v4l2_query_ext_ctrl *control)
++{
++    int ret;
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERY_EXT_CTRL, control);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: query control failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return 0;
++}
++
++int ff_v4l2_request_query_control_default_value(AVCodecContext *avctx, uint32_t id)
++{
++    int ret;
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_queryctrl control = {
++        .id = id,
++    };
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYCTRL, &control);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: query control failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return AVERROR(EINVAL);
++    }
++
++    return control.default_value;
++}
++
++static int v4l2_request_queue_buffer(V4L2RequestContext *ctx, int request_fd, V4L2RequestBuffer *buf, uint32_t flags)
++{
++    struct v4l2_plane planes[2] = {};
++    struct v4l2_buffer buffer = {
++        .type = buf->buffer.type,
++        .memory = buf->buffer.memory,
++        .index = buf->index,
++        .timestamp.tv_usec = buf->index + 1,
++        .bytesused = buf->used,
++        .request_fd = request_fd,
++        .flags = ((request_fd >= 0) ? V4L2_BUF_FLAG_REQUEST_FD : 0) | flags,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
++        uint32_t nb_planes = buf->nb_planes ? buf->nb_planes : 1;
++
++        planes[0].bytesused = buf->used;
++        if (nb_planes > 1)
++            planes[1].bytesused = buf->used ? buf->used / 2 : 0;
++
++        buffer.bytesused = 0;
++        buffer.length = nb_planes;
++        buffer.m.planes = planes;
++    }
++
++    return ioctl(ctx->video_fd, VIDIOC_QBUF, &buffer);
++}
++
++static int v4l2_request_dequeue_buffer(V4L2RequestContext *ctx, V4L2RequestBuffer *buf)
++{
++    int ret;
++    struct v4l2_plane planes[2] = {};
++    struct v4l2_buffer buffer = {
++        .type = buf->buffer.type,
++        .memory = buf->buffer.memory,
++        .index = buf->index,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
++        buffer.length = buf->nb_planes ? buf->nb_planes : 1;
++        buffer.m.planes = planes;
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_DQBUF, &buffer);
++    if (ret < 0)
++        return ret;
++
++    buf->buffer.timestamp = buffer.timestamp;
++    buf->buffer.flags = buffer.flags;
++    return 0;
++}
++
++static int v4l2_request_stop_streaming(AVCodecContext *avctx, V4L2RequestContext *ctx, int log_level)
++{
++    int ret = 0;
++    int err;
++
++    if (ctx->video_fd < 0)
++        return 0;
++
++    /*
++     * VIDIOC_STREAMOFF drops all buffers queued on the target queue, including
++     * a CAPTURE buffer queued independently of a media request (request_fd
++     * == -1). MEDIA_REQUEST_IOC_REINIT only affects buffers attached to the
++     * request object, so it cannot release that CAPTURE buffer. Only stop a
++     * queue that is still streaming: videobuf2 rejects STREAMOFF on a stopped
++     * queue with -EINVAL.
++     */
++    if (ctx->output_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->output_type);
++        if (!err) {
++            ctx->output_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: output stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
++            ret = AVERROR(errno);
++        }
++    }
++
++    if (ctx->capture_streaming) {
++        err = ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &ctx->format.type);
++        if (!err) {
++            ctx->capture_streaming = 0;
++        } else {
++            av_log(avctx, log_level, "%s: capture stream off failed, %s (%d)\n",
++                   __func__, strerror(errno), errno);
++            if (!ret)
++                ret = AVERROR(errno);
++        }
++    }
++
++    return ret;
++}
++
++static const struct v4l2_request_capture_pixelformat v4l2_request_capture_pixelformats[] = {
++    { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
++    /*
++     * NV12M: same DRM format as NV12, but the driver keeps Y and UV in two
++     * separate V4L2 planes, hence two dmabufs (see the descriptor builder).
++     * meson-amvdec only ever exposes this one for capture.
++     */
++    { V4L2_PIX_FMT_NV12M, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
++    { V4L2_PIX_FMT_SUNXI_TILED_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED },
++#if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
++    { V4L2_PIX_FMT_NV15, AV_PIX_FMT_NONE, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR },
++#endif
++    { V4L2_PIX_FMT_NV16, AV_PIX_FMT_NV16, DRM_FORMAT_NV16, DRM_FORMAT_MOD_LINEAR },
++#if defined(V4L2_PIX_FMT_NV20) && defined(DRM_FORMAT_NV20)
++    { V4L2_PIX_FMT_NV20, AV_PIX_FMT_NONE, DRM_FORMAT_NV20, DRM_FORMAT_MOD_LINEAR },
++#endif
++    { V4L2_PIX_FMT_P010, AV_PIX_FMT_P010, DRM_FORMAT_P010, DRM_FORMAT_MOD_LINEAR },
++    {
++        .pixelformat = V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT,
++        .afbc = 1,
++        .sw_format = AV_PIX_FMT_NONE,
++        .drm_format = DRM_FORMAT_YUV420_10BIT,
++        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
++                                                   AFBC_FORMAT_MOD_SPARSE |
++                                                   AFBC_FORMAT_MOD_SPLIT),
++    },
++    {
++        .pixelformat = V4L2_PIX_FMT_YUV420_8_AFBC_16X16_SPLIT,
++        .afbc = 1,
++        .sw_format = AV_PIX_FMT_NONE,
++        .drm_format = DRM_FORMAT_YUV420_8BIT,
++        .format_modifier = DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |
++                                                   AFBC_FORMAT_MOD_SPARSE |
++                                                   AFBC_FORMAT_MOD_SPLIT),
++    },
++};
++
++static int v4l2_request_set_drm_descriptor(AVCodecContext *avctx, V4L2RequestContext *ctx,
++                                           V4L2RequestDescriptor *req, struct v4l2_format *format)
++{
++    AVDRMFrameDescriptor *desc = &req->drm;
++    AVDRMLayerDescriptor *layer = &desc->layers[0];
++    uint32_t pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.pixelformat : format->fmt.pix.pixelformat;
++    uint64_t format_modifier = DRM_FORMAT_MOD_LINEAR;
++
++    layer->format = 0;
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat) {
++            layer->format = v4l2_request_capture_pixelformats[i].drm_format;
++            format_modifier = v4l2_request_capture_pixelformats[i].format_modifier;
++            break;
++        }
++    }
++
++    if (!layer->format) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=drm_descriptor unsupported capture pixel format %s; failing decode\n",
++                   __func__, av_fourcc2str(pixelformat));
++            ctx->error_logged = 1;
++        }
++        return AVERROR_INVALIDDATA;
++    }
++
++    /*
++     * Multi-planar capture (NV12M): Y and UV live in two distinct dmabufs, so
++     * they cannot be described as two planes of a single object at offset 0 and
++     * pitch*height. Describe them as two objects with one plane each.
++     *
++     * Note: consumers that build one DRM framebuffer with drmModeAddFB2() only
++     * cope with the single-object layout below; the DRM PRIME frame itself is
++     * still a faithful description of the buffers.
++     */
++    if (req->capture.nb_planes > 1) {
++        desc->nb_objects = 2;
++        desc->objects[0].fd = req->capture.fd;
++        desc->objects[0].size = req->capture.size;
++        desc->objects[0].format_modifier = format_modifier;
++        desc->objects[1].fd = req->capture.fd_plane1;
++        desc->objects[1].size = req->capture.size_plane1;
++        desc->objects[1].format_modifier = format_modifier;
++
++        desc->nb_layers = 1;
++        layer->nb_planes = 2;
++        layer->planes[0].object_index = 0;
++        layer->planes[0].offset = 0;
++        layer->planes[0].pitch = req->capture.bytesperline;
++        layer->planes[1].object_index = 1;
++        layer->planes[1].offset = 0;
++        layer->planes[1].pitch = req->capture.bytesperline_plane1 ?
++                                  req->capture.bytesperline_plane1 : req->capture.bytesperline;
++
++        return 0;
++    }
++
++    desc->nb_objects = 1;
++    desc->objects[0].fd = req->capture.fd;
++    desc->objects[0].size = req->capture.size;
++    desc->objects[0].format_modifier = format_modifier;
++
++    desc->nb_layers = 1;
++    layer->nb_planes = 1;
++
++    layer->planes[0].object_index = 0;
++    layer->planes[0].offset = 0;
++    layer->planes[0].pitch = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.plane_fmt[0].bytesperline : format->fmt.pix.bytesperline;
++
++    if (!fourcc_mod_is_vendor(desc->objects[0].format_modifier, ARM)) {
++        layer->nb_planes = 2;
++        layer->planes[1].object_index = 0;
++        layer->planes[1].offset = layer->planes[0].pitch * (V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.height : format->fmt.pix.height);
++        layer->planes[1].pitch = layer->planes[0].pitch;
++    }
++
++    return 0;
++}
++
++/*
++ * Exposer la taille visible sur l'AVFrame quand la capture est AFBC.
++ *
++ * Le descripteur DRM et le framebuffer restent batis sur ctx->format (le
++ * S_FMT, donc la taille du tampon et du mode) : on ne change que ce que Kodi
++ * lit pour calculer SRC_W/SRC_H. Le chemin lineaire n'est pas touche, et un
++ * driver qui a ajuste AS01 en P010 est detecte par le fourcc negocie : pas de
++ * crop sur un tampon qui n'est pas compresse.
++ */
++/*
++ * Le noyau H616 publie le rectangle COMPOSE du tampon AFBC : pour le H.265
++ * l'image commence 4 lignes plus bas, et COMPOSE_BOUNDS couvre la surface
++ * reellement ecrite (image + 4). Le framebuffer DRM doit prendre bounds, pas
++ * la hauteur S_FMT, sinon les dernieres lignes sont coupees et le plan afbc
++ * non aligne affiche des stries. Sans selection, on garde le S_FMT.
++ */
++static void v4l2_request_afbc_selection(V4L2RequestContext *ctx,
++                                        int *top, int *bounds_h)
++{
++    struct v4l2_selection sel = {
++        .type = ctx->format.type,
++        .target = V4L2_SEL_TGT_COMPOSE,
++    };
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0)
++        *top = sel.r.top > 0 ? sel.r.top : 0;
++
++    sel.target = V4L2_SEL_TGT_COMPOSE_BOUNDS;
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0 &&
++        sel.r.height > (unsigned int)*bounds_h)
++        *bounds_h = sel.r.height;
++}
++
++static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_request_afbc_geometry geo;
++    uint32_t pixelformat;
++    int capture_w, capture_h;
++    int surface_h, picture_top = 0;
++    int afbc = 0;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        pixelformat = ctx->format.fmt.pix_mp.pixelformat;
++        capture_w   = ctx->format.fmt.pix_mp.width;
++        capture_h   = ctx->format.fmt.pix_mp.height;
++    } else {
++        pixelformat = ctx->format.fmt.pix.pixelformat;
++        capture_w   = ctx->format.fmt.pix.width;
++        capture_h   = ctx->format.fmt.pix.height;
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        const struct v4l2_request_capture_pixelformat *entry =
++            &v4l2_request_capture_pixelformats[i];
++
++        if (entry->pixelformat == pixelformat) {
++            afbc = entry->afbc &&
++                   entry->drm_format == DRM_FORMAT_YUV420_10BIT;
++            break;
++        }
++    }
++    if (!afbc)
++        return;
++
++    surface_h = capture_h;
++    v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
++
++    if (!v4l2_request_afbc_geometry(capture_w, surface_h,
++                                    avctx->width, avctx->height, &geo))
++        return;
++
++    geo.crop_top = picture_top;
++    geo.crop_bottom = surface_h - picture_top - avctx->height;
++    if (geo.crop_bottom < 0)
++        geo.crop_bottom = 0;
++
++    frame->width       = geo.width;
++    frame->height      = geo.height;
++    frame->crop_left   = geo.crop_left;
++    frame->crop_top    = geo.crop_top;
++    frame->crop_right  = geo.crop_right;
++    frame->crop_bottom = geo.crop_bottom;
++
++    av_log(avctx, AV_LOG_DEBUG,
++           "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%zu crop_top=%zu crop_right=%zu crop_bottom=%zu\n",
++           __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
++           frame->crop_left, frame->crop_top, frame->crop_right, frame->crop_bottom);
++}
++
++static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    struct timeval tv;
++    fd_set except_fds;
++    int64_t deadline, remaining;
++    const char *fail_phase = NULL;
++    const char *buf_name;
++    int fail_errno = 0;
++    int output_queued = 0;
++    int request_queued = 0;
++    int request_completed = 0;
++    int output_dequeued = 0;
++    int capture_dequeued = 0;
++    int output_dequeue_failed = 0;
++    int capture_dequeue_failed = 0;
++    int ret;
++    int err;
++
++    if (ctx->failed)
++        return AVERROR_INVALIDDATA;
++
++    /*
++     * CAPTURE is queued on the first slice and stays queued across the
++     * intermediate slices; the last slice dequeues it. Refuse to reuse a
++     * descriptor whose persistent CAPTURE state does not match the slice.
++     */
++    if (first_slice == !!req->capture_queued) {
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=capture_state first_slice=%d with capture_queued=%d for request %d; failing decode\n",
++                   __func__, first_slice, req->capture_queued, req->request_fd);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
++            req->capture_queued = 0;
++        return AVERROR_INVALIDDATA;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p used=%u controls=%d index=%d fd=%d request_fd=%d first_slice=%d last_slice=%d capture_queued=%d\n", __func__,
++           ctx, req->output.used, count, req->capture.index, req->capture.fd, req->request_fd, first_slice, last_slice, req->capture_queued);
++
++    ret = v4l2_request_set_controls(ctx, req->request_fd, control, count);
++    if (ret < 0) {
++        fail_phase = "set_controls";
++        fail_errno = errno;
++        goto fail;
++    }
++
++    memset(req->output.addr + req->output.used, 0, AV_INPUT_BUFFER_PADDING_SIZE * 4);
++
++    ret = v4l2_request_queue_buffer(ctx, req->request_fd, &req->output, last_slice ? 0 : V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF);
++    if (ret < 0) {
++        fail_phase = "qbuf_output";
++        fail_errno = errno;
++        goto fail;
++    }
++    output_queued = 1;
++
++    if (first_slice) {
++        ret = v4l2_request_queue_buffer(ctx, -1, &req->capture, 0);
++        if (ret < 0) {
++            fail_phase = "qbuf_capture";
++            fail_errno = errno;
++            goto fail;
++        }
++        req->capture_queued = 1;
++    }
++
++    // 4. queue request and wait
++    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_QUEUE, NULL);
++    if (ret < 0) {
++        fail_phase = "request_queue";
++        fail_errno = errno;
++        goto fail;
++    }
++    request_queued = 1;
++
++    deadline = av_gettime_relative() + 2000000;
++    for (;;) {
++        remaining = deadline - av_gettime_relative();
++        if (remaining <= 0) {
++            ret = 0;
++            break;
++        }
++
++        tv.tv_sec = remaining / 1000000;
++        tv.tv_usec = remaining % 1000000;
++        FD_ZERO(&except_fds);
++        FD_SET(req->request_fd, &except_fds);
++
++        ret = select(req->request_fd + 1, NULL, NULL, &except_fds, &tv);
++        if (ret < 0 && errno == EINTR)
++            continue;
++        break;
++    }
++    if (ret == 0) {
++        fail_phase = "select_timeout";
++        fail_errno = 0;
++        goto fail;
++    } else if (ret < 0) {
++        fail_phase = "select";
++        fail_errno = errno;
++        goto fail;
++    }
++    request_completed = 1;
++
++    ret = v4l2_request_dequeue_buffer(ctx, &req->output);
++    if (ret < 0) {
++        output_dequeue_failed = 1;
++        fail_phase = "dqbuf_output";
++        fail_errno = errno;
++        goto fail;
++    }
++    output_dequeued = 1;
++
++    if (last_slice) {
++        ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
++        if (ret < 0) {
++            capture_dequeue_failed = 1;
++            fail_phase = "dqbuf_capture";
++            fail_errno = errno;
++            goto fail;
++        }
++        capture_dequeued = 1;
++        req->capture_queued = 0;
++    }
++
++    /*
++     * A VB2_BUF_STATE_ERROR completion sets V4L2_BUF_FLAG_ERROR on the
++     * dequeued buffer. Drop this frame instead of handing it to the
++     * decoder: meson-amvdec returns an incomplete picture this way and then
++     * aborts the session, which makes the next ioctl fail with -EPERM.
++     */
++    if ((req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ||
++        (last_slice && (req->capture.buffer.flags & V4L2_BUF_FLAG_ERROR))) {
++        buf_name = (req->output.buffer.flags & V4L2_BUF_FLAG_ERROR) ? "output" : "capture";
++
++        /*
++         * On a non-final slice CAPTURE is still queued with
++         * V4L2_BUF_FLAG_M2M_HOLD_CAPTURE_BUF and was not dequeued; the frame
++         * cannot complete. Stop streaming to release the CAPTURE queue and
++         * make the context terminal.
++         */
++        if (!last_slice) {
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer on non-final slice; failing decode\n",
++                       __func__, buf_name);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++            if (!ctx->capture_streaming)
++                req->capture_queued = 0;
++            return AVERROR_INVALIDDATA;
++        }
++
++        /* Keep the request reusable if the driver did not abort the session. */
++        ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++        if (ret < 0) {
++            err = errno;
++            if (!ctx->error_logged) {
++                av_log(avctx, AV_LOG_ERROR,
++                       "%s: phase=request_reinit failed after phase=buffer_error on %s buffer for request %d, %s (%d); failing decode\n",
++                       __func__, buf_name, req->request_fd, strerror(err), err);
++                ctx->error_logged = 1;
++            }
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        } else if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "%s: phase=buffer_error V4L2_BUF_FLAG_ERROR on %s buffer, dropping frame\n",
++                   __func__, buf_name);
++            ctx->error_logged = 1;
++        }
++        return AVERROR_INVALIDDATA;
++    }
++
++    ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++    if (ret < 0) {
++        err = errno;
++        if (!ctx->error_logged) {
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=request_reinit failed for request %d, %s (%d); failing decode\n",
++                   __func__, req->request_fd, strerror(err), err);
++            ctx->error_logged = 1;
++        }
++        ctx->failed = 1;
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        if (!ctx->capture_streaming)
++            req->capture_queued = 0;
++        return AVERROR_INVALIDDATA;
++    }
++
++    if (last_slice) {
++        /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
++        v4l2_request_set_afbc_frame_geometry(avctx, frame);
++        ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
++        if (ret < 0) {
++            ctx->failed = 1;
++            v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++        }
++        return ret;
++    }
++
++    return 0;
++
++fail:
++    ctx->failed = 1;
++    if (!ctx->error_logged) {
++        if (fail_errno)
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=%s failed for request %d, %s (%d); failing decode\n",
++                   __func__, fail_phase ? fail_phase : "unknown", req->request_fd,
++                   strerror(fail_errno), fail_errno);
++        else
++            av_log(avctx, AV_LOG_ERROR, "%s: phase=%s request %d timeout; failing decode\n",
++                   __func__, fail_phase ? fail_phase : "unknown", req->request_fd);
++        ctx->error_logged = 1;
++    }
++
++    if (request_queued && !request_completed) {
++        /*
++         * The driver still owns the request. Do not DQBUF or REINIT it, and
++         * leave the queues untouched: teardown is deferred to decoder
++         * close/reopen (STREAMOFF in ff_v4l2_request_uninit()).
++         */
++        return AVERROR_INVALIDDATA;
++    }
++
++    if (!request_queued) {
++        /*
++         * The request was never submitted. REINIT releases controls and
++         * OUTPUT attached to the request object; it does not dequeue a
++         * CAPTURE buffer queued independently with request_fd == -1 (for
++         * example by an earlier slice). STREAMOFF below releases any queue still active.
++         */
++        if (req->request_fd >= 0) {
++            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=request_reinit cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++        }
++    } else {
++        /*
++         * The request completed. Only dequeue buffers that were queued and
++         * not already attempted; never retry the DQBUF that just failed.
++         * CAPTURE state is stored in the descriptor and persists across
++         * slices, so a failure on the last slice still sees it queued.
++         */
++        if (output_queued && !output_dequeued && !output_dequeue_failed) {
++            ret = v4l2_request_dequeue_buffer(ctx, &req->output);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=dqbuf_output cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++            else
++                output_dequeued = 1;
++        }
++        if (last_slice && req->capture_queued && !capture_dequeued && !capture_dequeue_failed) {
++            ret = v4l2_request_dequeue_buffer(ctx, &req->capture);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=dqbuf_capture cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++            else {
++                capture_dequeued = 1;
++                req->capture_queued = 0;
++            }
++        }
++        if (req->request_fd >= 0) {
++            ret = ioctl(req->request_fd, MEDIA_REQUEST_IOC_REINIT, NULL);
++            if (ret < 0)
++                av_log(avctx, AV_LOG_DEBUG, "%s: phase=request_reinit cleanup failed for request %d, %s (%d)\n",
++                       __func__, req->request_fd, strerror(errno), errno);
++        }
++    }
++
++    /*
++     * Release any buffer still queued (in particular CAPTURE queued without
++     * a request_fd or held across slices) and make the terminal state
++     * effective now instead of only at decoder close.
++     */
++    v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
++    if (!ctx->capture_streaming)
++        req->capture_queued = 0;
++
++    return AVERROR_INVALIDDATA;
++}
++
++
++int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++
++    // fall back to queue each slice as a full frame
++    if ((req->output.capabilities & V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF) != V4L2_BUF_CAP_SUPPORTS_M2M_HOLD_CAPTURE_BUF)
++        return v4l2_request_queue_decode(avctx, frame, control, count, 1, 1);
++
++    return v4l2_request_queue_decode(avctx, frame, control, count, first_slice, last_slice);
++}
++
++int ff_v4l2_request_decode_frame(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count)
++{
++    return v4l2_request_queue_decode(avctx, frame, control, count, 1, 1);
++}
++
++static int v4l2_request_try_framesize(AVCodecContext *avctx, uint32_t pixelformat)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_frmsizeenum frmsize = {
++        .index = 0,
++        .pixel_format = pixelformat,
++    };
++
++    if (ioctl(ctx->video_fd, VIDIOC_ENUM_FRAMESIZES, &frmsize) < 0)
++        return 0;
++
++    /*
++     * We only validate min/max framesize for V4L2_FRMSIZE_TYPE_STEPWISE here, since the alignment
++     * which is eventually needed will be done driver-side later in VIDIOC_S_FMT and there is no need
++     * validate step_width/step_height here
++     */
++    do {
++        if (frmsize.type == V4L2_FRMSIZE_TYPE_DISCRETE && frmsize.discrete.width == avctx->coded_width &&
++            frmsize.discrete.height == avctx->coded_height)
++            return 0;
++        else if ((frmsize.type == V4L2_FRMSIZE_TYPE_STEPWISE || frmsize.type == V4L2_FRMSIZE_TYPE_CONTINUOUS) &&
++                 avctx->coded_width >= frmsize.stepwise.min_width && avctx->coded_height >= frmsize.stepwise.min_height &&
++                 avctx->coded_width <= frmsize.stepwise.max_width && avctx->coded_height <= frmsize.stepwise.max_height)
++            return 0;
++
++        frmsize.index++;
++    } while (ioctl(ctx->video_fd, VIDIOC_ENUM_FRAMESIZES, &frmsize) >= 0);
++
++    av_log(avctx, AV_LOG_INFO, "%s: pixelformat %s not supported for width %u height %u\n", __func__, av_fourcc2str(pixelformat), avctx->coded_width, avctx->coded_height);
++    return -1;
++}
++
++static int v4l2_request_try_format(AVCodecContext *avctx, enum v4l2_buf_type type, uint32_t pixelformat)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_fmtdesc fmtdesc = {
++        .index = 0,
++        .type = type,
++    };
++
++    if (V4L2_TYPE_IS_OUTPUT(type)) {
++        struct v4l2_create_buffers buffers = {
++            .count = 0,
++            .memory = V4L2_MEMORY_MMAP,
++            .format.type = type,
++        };
++
++        if (ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers) < 0) {
++            av_log(avctx, AV_LOG_ERROR, "%s: create buffers failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++            return -1;
++        }
++
++        if ((buffers.capabilities & V4L2_BUF_CAP_SUPPORTS_REQUESTS) != V4L2_BUF_CAP_SUPPORTS_REQUESTS) {
++            av_log(avctx, AV_LOG_INFO, "%s: output buffer type do not support requests, capabilities %u\n", __func__, buffers.capabilities);
++            return -1;
++        }
++    }
++
++    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
++        if (fmtdesc.pixelformat == pixelformat)
++            return 0;
++
++        fmtdesc.index++;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: pixelformat %s not supported for type %u\n", __func__, av_fourcc2str(pixelformat), type);
++    return -1;
++}
++
++static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type type,
++                                   uint32_t pixelformat, uint32_t buffersize,
++                                   uint32_t target_w, uint32_t target_h)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    uint32_t width  = target_w ? target_w : (uint32_t)avctx->coded_width;
++    uint32_t height = target_h ? target_h : (uint32_t)avctx->coded_height;
++    struct v4l2_format format = {
++        .type = type,
++    };
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
++        format.fmt.pix_mp.width = width;
++        format.fmt.pix_mp.height = height;
++        format.fmt.pix_mp.pixelformat = pixelformat;
++        format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
++        /*
++         * NV12M is the only multiplanar capture format negotiated here; it
++         * carries luma and chroma in two planes. NV12, the sunxi tiled format,
++         * P010 and AFBC stay single-plane, exactly as before.
++         */
++        format.fmt.pix_mp.num_planes = (pixelformat == V4L2_PIX_FMT_NV12M) ? 2 : 1;
++    } else {
++        format.fmt.pix.width = width;
++        format.fmt.pix.height = height;
++        format.fmt.pix.pixelformat = pixelformat;
++        format.fmt.pix.sizeimage = buffersize;
++    }
++
++    return ioctl(ctx->video_fd, VIDIOC_S_FMT, &format);
++}
++
++static int v4l2_request_get_capture_format(V4L2RequestContext *ctx, uint32_t *pixelformat)
++{
++    struct v4l2_format format = {
++        .type = ctx->format.type,
++    };
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0)
++        return -1;
++
++    *pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format.type) ?
++                   format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
++    return 0;
++}
++
++/*
++ * AFBC capture is only used when the player states that the decoder output will
++ * be scanned out 1:1.
++ *
++ * On DE33 the AFBC decompressor feeds the blender correctly at 1:1: the picture
++ * is clean. But as soon as the VI channel scaler is engaged, the chroma of an
++ * AFBC stream arrives as zero: the picture keeps its luma and turns green
++ * (U = V = 0). Linear P010 goes through that same scaler without any defect.
++ *
++ * The mode therefore travels per stream, as the "afbc_mode" option of the DRM
++ * hwdevice the player creates for this decoder (av_hwdevice_ctx_create), and
++ * the capture format is switched only when the *displayed* size equals it:
++ *
++ *   - HEVC pads the coded picture to the CTU size. A 3840x2160 stream is
++ *     3840x2176 coded and a 1920x1080 one is 1920x1088; the conformance window
++ *     crops the extra lines. Comparing the coded height to a 2160-line mode
++ *     rejects every HEVC stream -- that is how the first version of this patch
++ *     left 4K10 in P010. avctx->width/height are the SPS size minus the
++ *     conformance window, i.e. the size the player knows and scans out; the
++ *     coded lines beyond it are cropped by the DRM plane (Kodi publishes
++ *     crop_top/crop_bottom from AVFrame).
++ *   - The player sets the option only when the stream is 1:1 with the CRTC,
++ *     so the VI scaler stays out of the path. A missing, invalid or
++ *     non-matching mode keeps the linear path, which is correct everywhere
++ *     else.
++ *
++ * A mode published on the hwdevice is authoritative. V4L2_REQUEST_AFBC=0 is
++ * kept as a veto for the environment fallback only: a deployment that still
++ * exports it (the bench kiosk unit does) predates the per-stream option and
++ * would otherwise silently defeat the player's decision.
++ *
++ *   V4L2_REQUEST_AFBC_MODE="WxH"  legacy hint for command-line benches that
++ *                                 create the hwdevice implicitly;
++ *   V4L2_REQUEST_AFBC=0           veto for that environment hint.
++ *
++ * 8-bit AFBC stays out of the table: it brings nothing over linear 8-bit and
++ * shows artefacts over moving flat areas.
++ */
++static int v4l2_request_afbc_vetoed(void)
++{
++    const char *env = getenv("V4L2_REQUEST_AFBC");
++
++    return env && !strcmp(env, "0");
++}
++
++static const char *v4l2_request_afbc_mode(AVCodecContext *avctx, int *per_stream)
++{
++    *per_stream = 0;
++
++    if (avctx->hw_device_ctx) {
++        AVHWDeviceContext *device = (AVHWDeviceContext *)avctx->hw_device_ctx->data;
++
++        if (device->type == AV_HWDEVICE_TYPE_DRM && device->hwctx) {
++            AVDRMDeviceContext *drm = device->hwctx;
++
++            if (drm->afbc_mode && drm->afbc_mode[0]) {
++                *per_stream = 1;
++                return drm->afbc_mode;
++            }
++        }
++    }
++
++    return getenv("V4L2_REQUEST_AFBC_MODE");
++}
++
++static int v4l2_request_afbc_needed(AVCodecContext *avctx)
++{
++    const char *mode;
++    unsigned int width = 0;
++    unsigned int height = 0;
++    unsigned int display_width;
++    unsigned int display_height;
++    int per_stream = 0;
++
++    if (!avctx->coded_width || !avctx->coded_height)
++        return 0;
++
++    display_width  = avctx->width  > 0 ? avctx->width  : avctx->coded_width;
++    display_height = avctx->height > 0 ? avctx->height : avctx->coded_height;
++
++    mode = v4l2_request_afbc_mode(avctx, &per_stream);
++    if (!mode || !mode[0])
++        return 0;
++    if (!per_stream && v4l2_request_afbc_vetoed())
++        return 0;
++    if (sscanf(mode, "%ux%u", &width, &height) != 2 || !width || !height)
++        return 0;
++
++    if (!v4l2_request_afbc_display_match(width, height, display_width, display_height)) {
++        av_log(avctx, AV_LOG_DEBUG,
++               "AFBC mode %s (%s) does not match display size %ux%u (coded %ux%u)\n",
++               mode, per_stream ? "per stream" : "environment",
++               display_width, display_height, avctx->coded_width, avctx->coded_height);
++        return 0;
++    }
++
++    return 1;
++}
++
++static int v4l2_request_format_allowed(AVCodecContext *avctx, int index)
++{
++    /* La table est une structure anonyme : pas de type a nommer. */
++    if (!v4l2_request_capture_pixelformats[index].afbc)
++        return 1;
++    if (v4l2_request_capture_pixelformats[index].drm_format !=
++        DRM_FORMAT_YUV420_10BIT)
++        return 0;
++
++    return v4l2_request_afbc_needed(avctx);
++}
++
++static int v4l2_request_select_capture_format(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    enum v4l2_buf_type type = ctx->format.type;
++    const char *afbc_mode;
++    int afbc_per_stream = 0;
++    int afbc;
++
++#if 1
++    struct v4l2_format format = {
++        .type = type,
++    };
++    struct v4l2_fmtdesc fmtdesc = {
++        .index = 0,
++        .type = type,
++    };
++    uint32_t pixelformat;
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
++        return -1;
++    }
++
++    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(type) ? format.fmt.pix_mp.pixelformat : format.fmt.pix.pixelformat;
++
++    /*
++     * The driver's current capture format is the linear one for 10-bit HEVC:
++     * the cedrus media series lists P010 before the HEVC AFBC entries, so
++     * VIDIOC_G_FMT returns P010 even though AS01 is offered (measured on the
++     * H618: P010 for Main10, AS12 for 8-bit). When AFBC is requested, scan the
++     * enumeration first; the driver only lists an AFBC fourcc for a matching
++     * depth and codec, so no other stream changes path.
++     */
++    afbc = v4l2_request_afbc_needed(avctx);
++    afbc_mode = v4l2_request_afbc_mode(avctx, &afbc_per_stream);
++    av_log(avctx, AV_LOG_DEBUG,
++           "%s: capture %s, AFBC mode '%s' (%s), display %dx%d, coded %dx%d, AFBC %s\n",
++           __func__, av_fourcc2str(pixelformat),
++           afbc_mode ? afbc_mode : "", afbc_per_stream ? "per stream" : "environment",
++           avctx->width, avctx->height, avctx->coded_width, avctx->coded_height,
++           afbc ? "requested" : "off");
++
++    if (afbc) {
++        uint32_t enumerated[32];
++        size_t n_enum = 0;
++        uint32_t afbc_format = 0;
++        uint32_t negotiated = 0;
++        struct v4l2_fmtdesc afbc_fmtdesc = {
++            .index = 0,
++            .type = type,
++        };
++
++        while (n_enum < FF_ARRAY_ELEMS(enumerated) &&
++               ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &afbc_fmtdesc) >= 0) {
++            enumerated[n_enum++] = afbc_fmtdesc.pixelformat;
++            afbc_fmtdesc.index++;
++        }
++
++        if (!v4l2_request_afbc_select(v4l2_request_capture_pixelformats,
++                                      FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats),
++                                      enumerated, n_enum,
++                                      DRM_FORMAT_YUV420_10BIT, &afbc_format)) {
++            av_log(avctx, AV_LOG_WARNING,
++                   "%s: AFBC requested for display %dx%d but the driver enumerates no AFBC capture format; keeping linear\n",
++                   __func__, avctx->width, avctx->height);
++        } else {
++            /* Le tampon AFBC doit suivre le mode du CRTC, pas la hauteur codee
++             * du flux : un VOD 3840x1606 dans un mode 3840x2160 doit rester
++             * dans un buffer 2160 lignes (multiple de 16), sinon le plan DRM
++             * recadre un buffer non aligne et affiche des stries. 0008 publie
++             * ensuite le crop_bottom pour ne scanner que l'image visible. */
++            unsigned int mode_w = 0;
++            unsigned int mode_h = 0;
++            uint32_t target_w = 0;
++            uint32_t target_h = 0;
++            if (afbc_mode && sscanf(afbc_mode, "%ux%u", &mode_w, &mode_h) == 2 &&
++                mode_w > 0 && mode_h > 0 &&
++                mode_w == (unsigned int)avctx->width &&
++                (unsigned int)avctx->height > 0 &&
++                (unsigned int)avctx->height <= mode_h) {
++                target_w = mode_w;
++                target_h = mode_h;
++            }
++            if (v4l2_request_set_format(avctx, type, afbc_format, 0,
++                                        target_w, target_h) < 0) {
++                av_log(avctx, AV_LOG_WARNING,
++                       "%s: AFBC capture format %s refused, %s (%d); keeping linear\n",
++                       __func__, av_fourcc2str(afbc_format), strerror(errno), errno);
++            } else if (v4l2_request_get_capture_format(ctx, &negotiated) == 0 &&
++                       negotiated != afbc_format) {
++            /* A driver without the HEVC AFBC path keeps P010: never build an
++             * AFBC DRM descriptor over a linear buffer. */
++            av_log(avctx, AV_LOG_WARNING,
++                   "%s: driver kept %s instead of AFBC %s; keeping linear\n",
++                   __func__, av_fourcc2str(negotiated), av_fourcc2str(afbc_format));
++        } else {
++            av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
++                   av_fourcc2str(afbc_format));
++            return 0;
++            }
++        }
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (!v4l2_request_format_allowed(avctx, i))
++            continue;
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
++            return v4l2_request_set_format(avctx, type, pixelformat, 0, 0, 0);
++    }
++
++    while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
++        for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++            if (!v4l2_request_format_allowed(avctx, i))
++                continue;
++            if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
++                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0, 0, 0);
++        }
++
++        fmtdesc.index++;
++    }
++#else
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        uint32_t pixelformat = v4l2_request_capture_pixelformats[i].pixelformat;
++        if (!v4l2_request_try_format(avctx, type, pixelformat))
++            return v4l2_request_set_format(avctx, type, pixelformat, 0, 0, 0);
++    }
++#endif
++
++    return -1;
++}
++
++static int v4l2_request_probe_video_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret = AVERROR(EINVAL);
++    struct v4l2_capability capability = {0};
++    unsigned int capabilities = 0;
++
++    const char *path = udev_device_get_devnode(device);
++    if (!path) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get video device devnode failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ctx->video_fd = open(path, O_RDWR | O_NONBLOCK, 0);
++    if (ctx->video_fd < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: opening %s failed, %s (%d)\n", __func__, path, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYCAP, &capability);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get video capability failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if (capability.capabilities & V4L2_CAP_DEVICE_CAPS)
++        capabilities = capability.device_caps;
++    else
++        capabilities = capability.capabilities;
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p path=%s capabilities=%u\n", __func__, ctx, path, capabilities);
++
++    if ((capabilities & V4L2_CAP_STREAMING) != V4L2_CAP_STREAMING) {
++        av_log(avctx, AV_LOG_ERROR, "%s: missing required streaming capability\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if ((capabilities & V4L2_CAP_VIDEO_M2M_MPLANE) == V4L2_CAP_VIDEO_M2M_MPLANE) {
++        ctx->output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++        ctx->format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++    } else if ((capabilities & V4L2_CAP_VIDEO_M2M) == V4L2_CAP_VIDEO_M2M) {
++        ctx->output_type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++        ctx->format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    } else {
++        av_log(avctx, AV_LOG_ERROR, "%s: missing required mem2mem capability\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_try_format(avctx, ctx->output_type, pixelformat);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: try output format failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_try_framesize(avctx, pixelformat);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: try framesize failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_set_format(avctx, ctx->output_type, pixelformat, buffersize, 0, 0);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: set output format failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_set_controls(ctx, -1, control, count);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: set controls failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = v4l2_request_select_capture_format(avctx);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_DEBUG, "%s: select capture format failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    return 0;
++
++fail:
++    if (ctx->video_fd >= 0) {
++        close(ctx->video_fd);
++        ctx->video_fd = -1;
++    }
++    return ret;
++}
++
++static int v4l2_request_init_context(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_G_FMT, &ctx->format);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        struct v4l2_pix_format_mplane *fmt = &ctx->format.fmt.pix_mp;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u num_planes=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->plane_fmt[0].bytesperline, fmt->plane_fmt[0].sizeimage, fmt->num_planes);
++    } else {
++        struct v4l2_pix_format *fmt = &ctx->format.fmt.pix;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->bytesperline, fmt->sizeimage);
++    }
++
++    ret = ff_decode_get_hw_frames_ctx(avctx, AV_HWDEVICE_TYPE_DRM);
++    if (ret < 0)
++        goto fail;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->output_type);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: output stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++    ctx->output_streaming = 1;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_STREAMON, &ctx->format.type);
++    if (ret < 0) {
++        int err = errno;
++        av_log(avctx, AV_LOG_ERROR, "%s: capture stream on failed, %s (%d)\n", __func__, strerror(err), err);
++        ret = AVERROR(err);
++        goto fail;
++    }
++    ctx->capture_streaming = 1;
++
++    return 0;
++
++fail:
++    ff_v4l2_request_uninit(avctx);
++    return ret;
++}
++
++static int v4l2_request_probe_media_device(struct udev_device *device, AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++    struct media_device_info device_info = {0};
++    struct media_v2_topology topology = {0};
++    struct media_v2_interface *interfaces = NULL;
++    struct udev *udev = udev_device_get_udev(device);
++    struct udev_device *video_device;
++    dev_t devnum;
++
++    const char *path = udev_device_get_devnode(device);
++    if (!path) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media device devnode failed\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ctx->media_fd = open(path, O_RDWR, 0);
++    if (ctx->media_fd < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: opening %s failed, %s (%d)\n", __func__, path, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_DEVICE_INFO, &device_info);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media device info failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p path=%s driver=%s\n", __func__, ctx, path, device_info.driver);
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_G_TOPOLOGY, &topology);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media topology failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    if (topology.num_interfaces <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: media device has no interfaces\n", __func__);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    interfaces = av_mallocz(topology.num_interfaces * sizeof(struct media_v2_interface));
++    if (!interfaces) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating media interface struct failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    topology.ptr_interfaces = (__u64)(uintptr_t)interfaces;
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_G_TOPOLOGY, &topology);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR, "%s: get media topology failed, %s (%d)\n", __func__, strerror(errno), errno);
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
++
++    ret = AVERROR(EINVAL);
++    for (int i = 0; i < topology.num_interfaces; i++) {
++        if (interfaces[i].intf_type != MEDIA_INTF_T_V4L_VIDEO)
++            continue;
++
++        devnum = makedev(interfaces[i].devnode.major, interfaces[i].devnode.minor);
++        video_device = udev_device_new_from_devnum(udev, 'c', devnum);
++        if (!video_device) {
++            av_log(avctx, AV_LOG_ERROR, "%s: video_device=%p\n", __func__, video_device);
++            continue;
++        }
++
++        ret = v4l2_request_probe_video_device(video_device, avctx, pixelformat, buffersize, control, count);
++        udev_device_unref(video_device);
++
++        if (!ret) {
++            av_freep(&interfaces);
++            av_log(avctx, AV_LOG_INFO, "Using V4L2 media device %s (%s) for %s\n", path, device_info.driver, av_fourcc2str(pixelformat));
++            return 0;
++        }
++    }
++
++fail:
++    av_freep(&interfaces);
++    if (ctx->media_fd >= 0) {
++        close(ctx->media_fd);
++        ctx->media_fd = -1;
++    }
++    return ret;
++}
++
++int ff_v4l2_request_init(AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret = AVERROR(EINVAL);
++    struct udev *udev;
++    struct udev_enumerate *enumerate;
++    struct udev_list_entry *devices;
++    struct udev_list_entry *entry;
++    struct udev_device *device;
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: ctx=%p hw_device_ctx=%p hw_frames_ctx=%p\n", __func__, ctx, avctx->hw_device_ctx, avctx->hw_frames_ctx);
++
++    ctx->av_class = &v4l2_request_context_class;
++    ctx->media_fd = -1;
++    ctx->video_fd = -1;
++    ctx->failed = 0;
++    ctx->error_logged = 0;
++    ctx->output_streaming = 0;
++    ctx->capture_streaming = 0;
++
++    udev = udev_new();
++    if (!udev) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev context failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    enumerate = udev_enumerate_new(udev);
++    if (!enumerate) {
++        av_log(avctx, AV_LOG_ERROR, "%s: allocating udev enumerator failed\n", __func__);
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    udev_enumerate_add_match_subsystem(enumerate, "media");
++    udev_enumerate_scan_devices(enumerate);
++
++    devices = udev_enumerate_get_list_entry(enumerate);
++    udev_list_entry_foreach(entry, devices) {
++        const char *path = udev_list_entry_get_name(entry);
++        if (!path)
++            continue;
++
++        device = udev_device_new_from_syspath(udev, path);
++        if (!device)
++            continue;
++
++        ret = v4l2_request_probe_media_device(device, avctx, pixelformat, buffersize, control, count);
++        udev_device_unref(device);
++
++        if (!ret)
++            break;
++    }
++
++    udev_enumerate_unref(enumerate);
++
++    if (!ret)
++        ret = v4l2_request_init_context(avctx);
++    else
++        av_log(avctx, AV_LOG_INFO, "No V4L2 media device found for %s\n", av_fourcc2str(pixelformat));
++
++fail:
++    udev_unref(udev);
++    return ret;
++}
++
++int ff_v4l2_request_uninit(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: avctx=%p\n", __func__, avctx);
++
++    if (ctx->video_fd >= 0)
++        v4l2_request_stop_streaming(avctx, ctx, AV_LOG_ERROR);
++
++    if (avctx->hw_frames_ctx) {
++        AVHWFramesContext *hwfc = (AVHWFramesContext*)avctx->hw_frames_ctx->data;
++        av_buffer_pool_flush(hwfc->pool);
++    }
++
++    if (ctx->video_fd >= 0)
++        close(ctx->video_fd);
++
++    if (ctx->media_fd >= 0)
++        close(ctx->media_fd);
++
++    return 0;
++}
++
++static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer *buf, enum v4l2_buf_type type)
++{
++    int ret;
++    struct v4l2_plane planes[2] = {};
++    struct v4l2_create_buffers buffers = {
++        .count = 1,
++        .memory = V4L2_MEMORY_MMAP,
++        .format.type = type,
++    };
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p type=%u\n", __func__, buf, type);
++
++    ret = ioctl(ctx->video_fd, VIDIOC_G_FMT, &buffers.format);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: get format failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++        return ret;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(buffers.format.type)) {
++        struct v4l2_pix_format_mplane *fmt = &buffers.format.fmt.pix_mp;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u num_planes=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->plane_fmt[0].bytesperline, fmt->plane_fmt[0].sizeimage, fmt->num_planes);
++    } else {
++        struct v4l2_pix_format *fmt = &buffers.format.fmt.pix;
++        av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u\n", __func__,
++               av_fourcc2str(fmt->pixelformat), fmt->width, fmt->height, fmt->bytesperline, fmt->sizeimage);
++    }
++
++    ret = ioctl(ctx->video_fd, VIDIOC_CREATE_BUFS, &buffers);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: create buffers failed for type %u, %s (%d)\n", __func__, type, strerror(errno), errno);
++        return ret;
++    }
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
++        struct v4l2_pix_format_mplane *fmt = &buffers.format.fmt.pix_mp;
++        uint32_t nb_planes = fmt->num_planes ? fmt->num_planes : 1;
++
++        if (nb_planes > 2) {
++            av_log(ctx, AV_LOG_ERROR, "%s: %u planes for type %u not supported (max 2)\n", __func__, nb_planes, type);
++            return -1;
++        }
++
++        buf->width = fmt->width;
++        buf->height = fmt->height;
++        buf->nb_planes = nb_planes;
++        buf->size = fmt->plane_fmt[0].sizeimage;
++        buf->bytesperline = fmt->plane_fmt[0].bytesperline;
++        if (nb_planes > 1) {
++            buf->size_plane1 = fmt->plane_fmt[1].sizeimage;
++            buf->bytesperline_plane1 = fmt->plane_fmt[1].bytesperline;
++        }
++        buf->buffer.length = nb_planes;
++        buf->buffer.m.planes = planes;
++    } else {
++        buf->width = buffers.format.fmt.pix.width;
++        buf->height = buffers.format.fmt.pix.height;
++        buf->size = buffers.format.fmt.pix.sizeimage;
++    }
++
++    buf->index = buffers.index;
++    buf->capabilities = buffers.capabilities;
++    buf->used = 0;
++
++    buf->buffer.type = type;
++    buf->buffer.memory = V4L2_MEMORY_MMAP;
++    buf->buffer.index = buf->index;
++
++    ret = ioctl(ctx->video_fd, VIDIOC_QUERYBUF, &buf->buffer);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: query buffer %d failed, %s (%d)\n", __func__, buf->index, strerror(errno), errno);
++        return ret;
++    }
++
++    buf->buffer.timestamp.tv_usec = buf->index + 1;
++
++    if (V4L2_TYPE_IS_OUTPUT(type)) {
++        uint32_t offset = V4L2_TYPE_IS_MULTIPLANAR(type) ? buf->buffer.m.planes[0].m.mem_offset : buf->buffer.m.offset;
++        void *addr = mmap(NULL, buf->size, PROT_READ | PROT_WRITE, MAP_SHARED, ctx->video_fd, offset);
++        if (addr == MAP_FAILED) {
++            av_log(ctx, AV_LOG_ERROR, "%s: mmap failed, %s (%d)\n", __func__, strerror(errno), errno);
++            return -1;
++        }
++
++        buf->addr = (uint8_t*)addr;
++    } else {
++        uint32_t nb_planes = buf->nb_planes ? buf->nb_planes : 1;
++
++        /*
++         * Each V4L2 plane is a separate buffer object, so multiplanar capture
++         * needs one export per plane (NV12M: Y then UV).
++         */
++        for (uint32_t p = 0; p < nb_planes; p++) {
++            struct v4l2_exportbuffer exportbuffer = {
++                .type = type,
++                .index = buf->index,
++                .plane = p,
++                .flags = O_RDONLY,
++            };
++
++            ret = ioctl(ctx->video_fd, VIDIOC_EXPBUF, &exportbuffer);
++            if (ret < 0) {
++                av_log(ctx, AV_LOG_ERROR, "%s: export buffer %d plane %u failed, %s (%d)\n", __func__, buf->index, p, strerror(errno), errno);
++                return ret;
++            }
++
++            if (p == 0)
++                buf->fd = exportbuffer.fd;
++            else
++                buf->fd_plane1 = exportbuffer.fd;
++        }
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
++           buf, buf->index, buf->fd, buf->addr, buf->width, buf->height, buf->size);
++    return 0;
++}
++
++static void v4l2_request_buffer_free(V4L2RequestBuffer *buf)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
++           buf, buf->index, buf->fd, buf->addr, buf->width, buf->height, buf->size);
++
++    if (buf->addr)
++        munmap(buf->addr, buf->size);
++
++    if (buf->fd >= 0)
++        close(buf->fd);
++    if (buf->fd_plane1 >= 0)
++        close(buf->fd_plane1);
++}
++
++static void v4l2_request_frame_free(void *opaque, uint8_t *data)
++{
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)data;
++
++    av_log(NULL, AV_LOG_DEBUG, "%s: opaque=%p data=%p request_fd=%d\n", __func__, opaque, data, req->request_fd);
++
++    if (req->request_fd >= 0)
++        close(req->request_fd);
++
++    v4l2_request_buffer_free(&req->capture);
++    v4l2_request_buffer_free(&req->output);
++
++    av_free(data);
++}
++
++static AVBufferRef *v4l2_request_frame_alloc(void *opaque, size_t size)
++{
++    V4L2RequestContext *ctx = opaque;
++    V4L2RequestDescriptor *req;
++    AVBufferRef *ref;
++    uint8_t *data;
++    int ret;
++
++    data = av_mallocz(size);
++    if (!data)
++        return NULL;
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: size=%zu data=%p\n", __func__, size, data);
++
++    ref = av_buffer_create(data, size, v4l2_request_frame_free, ctx, 0);
++    if (!ref) {
++        av_freep(&data);
++        return NULL;
++    }
++
++    req = (V4L2RequestDescriptor*)data;
++    req->request_fd = -1;
++    req->output.fd = -1;
++    req->output.fd_plane1 = -1;
++    req->capture.fd = -1;
++    req->capture.fd_plane1 = -1;
++    req->capture_queued = 0;
++
++    ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
++    if (ret < 0) {
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    ret = v4l2_request_buffer_alloc(ctx, &req->capture, ctx->format.type);
++    if (ret < 0) {
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    ret = ioctl(ctx->media_fd, MEDIA_IOC_REQUEST_ALLOC, &req->request_fd);
++    if (ret < 0) {
++        av_log(ctx, AV_LOG_ERROR, "%s: request alloc failed, %s (%d)\n", __func__, strerror(errno), errno);
++        av_buffer_unref(&ref);
++        return NULL;
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: size=%zu data=%p request_fd=%d\n", __func__, size, data, req->request_fd);
++    return ref;
++}
++
++static void v4l2_request_pool_free(void *opaque)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: opaque=%p\n", __func__, opaque);
++}
++
++static void v4l2_request_hwframe_ctx_free(AVHWFramesContext *hwfc)
++{
++    av_log(NULL, AV_LOG_DEBUG, "%s: hwfc=%p pool=%p\n", __func__, hwfc, hwfc->pool);
++
++    av_buffer_pool_flush(hwfc->pool);
++    av_buffer_pool_uninit(&hwfc->pool);
++}
++
++int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    AVHWFramesContext *hwfc = (AVHWFramesContext*)hw_frames_ctx->data;
++    uint32_t pixelformat;
++
++    hwfc->format = AV_PIX_FMT_DRM_PRIME;
++    hwfc->sw_format = AV_PIX_FMT_NONE;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        hwfc->width = ctx->format.fmt.pix_mp.width;
++        hwfc->height = ctx->format.fmt.pix_mp.height;
++        pixelformat = ctx->format.fmt.pix_mp.pixelformat;
++    } else {
++        hwfc->width = ctx->format.fmt.pix.width;
++        hwfc->height = ctx->format.fmt.pix.height;
++        pixelformat = ctx->format.fmt.pix.pixelformat;
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat) {
++            hwfc->sw_format = v4l2_request_capture_pixelformats[i].sw_format;
++            break;
++        }
++    }
++
++    hwfc->pool = av_buffer_pool_init2(sizeof(V4L2RequestDescriptor), ctx, v4l2_request_frame_alloc, v4l2_request_pool_free);
++    if (!hwfc->pool)
++        return AVERROR(ENOMEM);
++
++    hwfc->free = v4l2_request_hwframe_ctx_free;
++
++    hwfc->initial_pool_size = 1;
++
++    switch (avctx->codec_id) {
++    case AV_CODEC_ID_VP9:
++        hwfc->initial_pool_size += 8;
++        break;
++    case AV_CODEC_ID_VP8:
++        hwfc->initial_pool_size += 3;
++        break;
++    default:
++        hwfc->initial_pool_size += 2;
++    }
++
++    av_log(ctx, AV_LOG_DEBUG, "%s: avctx=%p hw_frames_ctx=%p hwfc=%p pool=%p width=%d height=%d initial_pool_size=%d\n", __func__,
++           avctx, hw_frames_ctx, hwfc, hwfc->pool, hwfc->width, hwfc->height, hwfc->initial_pool_size);
++    return 0;
++}
+diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
+new file mode 100644
+index 0000000..a229c36
+--- /dev/null
++++ b/libavcodec/v4l2_request.h
+@@ -0,0 +1,112 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef AVCODEC_V4L2_REQUEST_H
++#define AVCODEC_V4L2_REQUEST_H
++
++#include <linux/videodev2.h>
++
++#include "hwaccel_internal.h"
++#include "libavutil/hwcontext_drm.h"
++
++typedef struct V4L2RequestContext {
++    const AVClass *av_class;
++    int video_fd;
++    int media_fd;
++    enum v4l2_buf_type output_type;
++    struct v4l2_format format;
++    int timestamp;
++    /*
++     * Per-queue STREAMON/STREAMOFF state: set after each STREAMON succeeds
++     * and cleared after its STREAMOFF succeeds. Separate states avoid
++     * retrying STREAMOFF on an already stopped queue (VB2 returns -EINVAL).
++     */
++    int output_streaming;
++    int capture_streaming;
++    /*
++     * Set when a V4L2 ioctl fails or the request cannot be cleaned up.
++     * The context is terminal for its lifetime: an FFmpeg flush does not
++     * reset the V4L2 queues, so only a new decoder context
++     * (ff_v4l2_request_init()) clears this state. Further decodes fail
++     * fast with AVERROR_INVALIDDATA without issuing ioctls in a loop.
++     * error_logged limits the single error log per context.
++     */
++    int failed;
++    int error_logged;
++} V4L2RequestContext;
++
++typedef struct V4L2RequestBuffer {
++    int index;
++    int fd;
++    /*
++     * Multiplanar capture (NV12M) exports one dmabuf per plane, so the second
++     * plane needs its own fd/size/stride. Single-planar capture (NV12 and the
++     * sunxi/rockchip formats) keeps nb_planes == 1 and leaves these unused.
++     */
++    int fd_plane1;
++    uint8_t *addr;
++    uint32_t width;
++    uint32_t height;
++    uint32_t size;
++    uint32_t size_plane1;
++    uint32_t bytesperline;
++    uint32_t bytesperline_plane1;
++    uint32_t nb_planes;
++    uint32_t used;
++    uint32_t capabilities;
++    struct v4l2_buffer buffer;
++} V4L2RequestBuffer;
++
++typedef struct V4L2RequestDescriptor {
++    AVDRMFrameDescriptor drm;
++    int request_fd;
++    V4L2RequestBuffer output;
++    V4L2RequestBuffer capture;
++    /*
++     * CAPTURE is queued once on the first slice without a request_fd and
++     * stays queued across slices until the last slice is dequeued. This
++     * state belongs to the descriptor, not to a single queue_decode() call.
++     */
++    int capture_queued;
++} V4L2RequestDescriptor;
++
++uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame);
++
++int ff_v4l2_request_reset_frame(AVCodecContext *avctx, AVFrame *frame);
++
++int ff_v4l2_request_append_output_buffer(AVCodecContext *avctx, AVFrame *frame, const uint8_t *data, uint32_t size);
++
++int ff_v4l2_request_set_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count);
++
++int ff_v4l2_request_get_controls(AVCodecContext *avctx, struct v4l2_ext_control *control, int count);
++
++int ff_v4l2_request_query_control(AVCodecContext *avctx, struct v4l2_query_ext_ctrl *control);
++
++int ff_v4l2_request_query_control_default_value(AVCodecContext *avctx, uint32_t id);
++
++int ff_v4l2_request_decode_slice(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice);
++
++int ff_v4l2_request_decode_frame(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count);
++
++int ff_v4l2_request_init(AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count);
++
++int ff_v4l2_request_uninit(AVCodecContext *avctx);
++
++int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
++
++#endif /* AVCODEC_V4L2_REQUEST_H */
+diff --git a/libavcodec/v4l2_request_afbc.h b/libavcodec/v4l2_request_afbc.h
+new file mode 100644
+index 0000000..a63dcd1
+--- /dev/null
++++ b/libavcodec/v4l2_request_afbc.h
+@@ -0,0 +1,114 @@
++/*
++ * Testable part of the V4L2 Request AFBC capture-format decision.
++ *
++ * The hwaccel and the CI test include this same header: the "only .afbc
++ * entries", depth filter and display/mode comparison live here, not in a
++ * duplicated test copy. ioctls and logs stay in v4l2_request.c.
++ */
++#ifndef AVCODEC_V4L2_REQUEST_AFBC_H
++#define AVCODEC_V4L2_REQUEST_AFBC_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "libavutil/pixfmt.h"
++
++struct v4l2_request_capture_pixelformat {
++    uint32_t pixelformat;
++    enum AVPixelFormat sw_format;
++    uint32_t drm_format;
++    uint64_t format_modifier;
++    int afbc;
++};
++
++/*
++ * CRTC mode is the capture buffer size; coded_width/height include CTU padding.
++ * La largeur doit rester exacte, mais la picture visible peut etre plus courte
++ * que le mode : un VOD 3840x1606 est capture dans un tampon 3840x2160, et les
++ * lignes en trop sont recadrees via AVFrame.crop_bottom (voir 0008). Au dela
++ * du tampon, ou a une autre largeur, il faudrait le scaler VI, qui ramene la
++ * chroma AFBC a zero (image verte) : on reste alors en lineaire.
++ */
++static inline int v4l2_request_afbc_display_match(unsigned int mode_w,
++                                                  unsigned int mode_h,
++                                                  unsigned int display_w,
++                                                  unsigned int display_h)
++{
++    return mode_w > 0 && mode_h > 0 &&
++           display_w == mode_w &&
++           display_h > 0 && display_h <= mode_h;
++}
++
++/*
++ * Geometrie publiee sur l'AVFrame quand la capture est AFBC.
++ *
++ * Le VIDIOC_S_FMT suit la taille codee (le mode du CRTC), mais la picture
++ * reellement visible peut etre plus petite : un flux VOD 3840x1606 est capture
++ * dans un tampon 3840x2160, et le HEVC 3840x2160 est code 3840x2176. Sans
++ * crop, Kodi scanne le padding comme de l'image (zone rose). Le tampon et le
++ * framebuffer DRM gardent la taille du S_FMT ; seuls SRC_W/SRC_H, que Kodi
++ * deduit de l'AVFrame, doivent suivre la taille visible. Le padding est
++ * expose en crop_right/crop_bottom pour que Kodi le retire du SRC.
++ */
++struct v4l2_request_afbc_geometry {
++    int width;         /* largeur visible, mise sur AVFrame.width */
++    int height;        /* hauteur visible, mise sur AVFrame.height */
++    int crop_left;     /* toujours 0 : l'image est alignee en haut a gauche */
++    int crop_top;      /* toujours 0 */
++    int crop_right;    /* colonnes de padding a droite du S_FMT */
++    int crop_bottom;   /* lignes de padding sous la picture visible */
++};
++
++/*
++ * Calcul pur, sans ioctl : taille visible + padding depuis la taille de
++ * capture (ctx->format apres S_FMT) et la taille visible (avctx->width/height).
++ * Rend 0 si une dimension est absente ou si le visible deborde du tampon :
++ * dans ce cas l'appelant ne touche pas a l'AVFrame.
++ */
++static inline int v4l2_request_afbc_geometry(int capture_w, int capture_h,
++                                             int visible_w, int visible_h,
++                                             struct v4l2_request_afbc_geometry *geo)
++{
++    if (capture_w <= 0 || capture_h <= 0 || visible_w <= 0 || visible_h <= 0)
++        return 0;
++    if (visible_w > capture_w || visible_h > capture_h)
++        return 0;
++
++    geo->width       = visible_w;
++    geo->height      = visible_h;
++    geo->crop_left   = 0;
++    geo->crop_top    = 0;
++    geo->crop_right  = capture_w - visible_w;
++    geo->crop_bottom = capture_h - visible_h;
++    return 1;
++}
++
++/*
++ * Select the first AFBC capture fourcc present both in the driver's
++ * ENUM_FMT list and in the capture table with the expected depth. P010
++ * (afbc = 0) is never a candidate, even when enumerated before AS01.
++ */
++static inline int v4l2_request_afbc_select(
++    const struct v4l2_request_capture_pixelformat *table, size_t n_table,
++    const uint32_t *enumerated, size_t n_enum, uint32_t expected_drm,
++    uint32_t *selected)
++{
++    for (size_t i = 0; i < n_enum; i++) {
++        for (size_t j = 0; j < n_table; j++) {
++            const struct v4l2_request_capture_pixelformat *candidate = &table[j];
++
++            if (!candidate->afbc)
++                continue;
++            if (candidate->pixelformat != enumerated[i])
++                continue;
++            if (candidate->drm_format != expected_drm)
++                continue;
++
++            *selected = candidate->pixelformat;
++            return 1;
++        }
++    }
++    return 0;
++}
++
++#endif /* AVCODEC_V4L2_REQUEST_AFBC_H */
+diff --git a/libavcodec/v4l2_request_h264.c b/libavcodec/v4l2_request_h264.c
+new file mode 100644
+index 0000000..413cddc
+--- /dev/null
++++ b/libavcodec/v4l2_request_h264.c
+@@ -0,0 +1,462 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "h264dec.h"
++#include "hwconfig.h"
++#include "internal.h"
++#include "v4l2_request.h"
++
++typedef struct V4L2RequestControlsH264 {
++    struct v4l2_ctrl_h264_sps sps;
++    struct v4l2_ctrl_h264_pps pps;
++    struct v4l2_ctrl_h264_scaling_matrix scaling_matrix;
++    struct v4l2_ctrl_h264_decode_params decode_params;
++    struct v4l2_ctrl_h264_slice_params slice_params;
++    struct v4l2_ctrl_h264_pred_weights pred_weights;
++    int pred_weights_required;
++    int first_slice;
++    int num_slices;
++} V4L2RequestControlsH264;
++
++typedef struct V4L2RequestContextH264 {
++    V4L2RequestContext base;
++    int decode_mode;
++    int start_code;
++} V4L2RequestContextH264;
++
++static uint8_t nalu_slice_start_code[] = { 0x00, 0x00, 0x01 };
++
++static void fill_weight_factors(struct v4l2_h264_weight_factors *factors, int list, const H264SliceContext *sl)
++{
++    for (int i = 0; i < sl->ref_count[list]; i++) {
++        if (sl->pwt.luma_weight_flag[list]) {
++            factors->luma_weight[i] = sl->pwt.luma_weight[i][list][0];
++            factors->luma_offset[i] = sl->pwt.luma_weight[i][list][1];
++        } else {
++            factors->luma_weight[i] = 1 << sl->pwt.luma_log2_weight_denom;
++            factors->luma_offset[i] = 0;
++        }
++        for (int j = 0; j < 2; j++) {
++            if (sl->pwt.chroma_weight_flag[list]) {
++                factors->chroma_weight[i][j] = sl->pwt.chroma_weight[i][list][j][0];
++                factors->chroma_offset[i][j] = sl->pwt.chroma_weight[i][list][j][1];
++            } else {
++                factors->chroma_weight[i][j] = 1 << sl->pwt.chroma_log2_weight_denom;
++                factors->chroma_offset[i][j] = 0;
++            }
++        }
++    }
++}
++
++static void fill_dpb_entry(struct v4l2_h264_dpb_entry *entry, const H264Picture *pic, int long_idx)
++{
++    entry->reference_ts = ff_v4l2_request_get_capture_timestamp(pic->f);
++    entry->pic_num = pic->pic_id;
++    entry->frame_num = pic->long_ref ? long_idx : pic->frame_num;
++    entry->fields = pic->reference & V4L2_H264_FRAME_REF;
++    entry->flags = V4L2_H264_DPB_ENTRY_FLAG_VALID;
++    if (entry->fields)
++        entry->flags |= V4L2_H264_DPB_ENTRY_FLAG_ACTIVE;
++    if (pic->long_ref)
++        entry->flags |= V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM;
++    if (pic->field_picture)
++        entry->flags |= V4L2_H264_DPB_ENTRY_FLAG_FIELD;
++    if (pic->field_poc[0] != INT_MAX)
++        entry->top_field_order_cnt = pic->field_poc[0];
++    if (pic->field_poc[1] != INT_MAX)
++        entry->bottom_field_order_cnt = pic->field_poc[1];
++}
++
++static void fill_dpb(struct v4l2_ctrl_h264_decode_params *decode, const H264Context *h)
++{
++    int entries = 0;
++
++    for (int i = 0; i < h->short_ref_count; i++) {
++        const H264Picture *pic = h->short_ref[i];
++        if (pic && (pic->field_poc[0] != INT_MAX || pic->field_poc[1] != INT_MAX))
++            fill_dpb_entry(&decode->dpb[entries++], pic, pic->pic_id);
++    }
++
++    if (!h->long_ref_count)
++        return;
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(h->long_ref); i++) {
++        const H264Picture *pic = h->long_ref[i];
++        if (pic && (pic->field_poc[0] != INT_MAX || pic->field_poc[1] != INT_MAX))
++            fill_dpb_entry(&decode->dpb[entries++], pic, i);
++    }
++}
++
++static void fill_ref_list(struct v4l2_h264_reference *reference, struct v4l2_ctrl_h264_decode_params *decode, const H264Ref *ref)
++{
++    uint64_t timestamp;
++
++    if (!ref->parent)
++        return;
++
++    timestamp = ff_v4l2_request_get_capture_timestamp(ref->parent->f);
++
++    for (uint8_t i = 0; i < FF_ARRAY_ELEMS(decode->dpb); i++) {
++        struct v4l2_h264_dpb_entry *entry = &decode->dpb[i];
++        if ((entry->flags & V4L2_H264_DPB_ENTRY_FLAG_VALID) &&
++            entry->reference_ts == timestamp) {
++            reference->fields = ref->reference & V4L2_H264_FRAME_REF;
++            reference->index = i;
++            return;
++        }
++    }
++}
++
++static void fill_sps(struct v4l2_ctrl_h264_sps *ctrl, const H264Context *h)
++{
++    const SPS *sps = h->ps.sps;
++
++    *ctrl = (struct v4l2_ctrl_h264_sps) {
++        .profile_idc = sps->profile_idc,
++        .constraint_set_flags = sps->constraint_set_flags,
++        .level_idc = sps->level_idc,
++        .seq_parameter_set_id = sps->sps_id,
++        .chroma_format_idc = sps->chroma_format_idc,
++        .bit_depth_luma_minus8 = sps->bit_depth_luma - 8,
++        .bit_depth_chroma_minus8 = sps->bit_depth_chroma - 8,
++        .log2_max_frame_num_minus4 = sps->log2_max_frame_num - 4,
++        .pic_order_cnt_type = sps->poc_type,
++        .log2_max_pic_order_cnt_lsb_minus4 = sps->log2_max_poc_lsb - 4,
++        .max_num_ref_frames = sps->ref_frame_count,
++        .num_ref_frames_in_pic_order_cnt_cycle = sps->poc_cycle_length,
++        .offset_for_non_ref_pic = sps->offset_for_non_ref_pic,
++        .offset_for_top_to_bottom_field = sps->offset_for_top_to_bottom_field,
++        .pic_width_in_mbs_minus1 = h->mb_width - 1,
++        .pic_height_in_map_units_minus1 = sps->frame_mbs_only_flag ? h->mb_height - 1 : h->mb_height / 2 - 1,
++    };
++
++    if (sps->poc_cycle_length > 0 && sps->poc_cycle_length <= 255)
++        memcpy(ctrl->offset_for_ref_frame, sps->offset_for_ref_frame, sps->poc_cycle_length * sizeof(ctrl->offset_for_ref_frame[0]));
++
++    if (sps->residual_color_transform_flag)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_SEPARATE_COLOUR_PLANE;
++    if (sps->transform_bypass)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_QPPRIME_Y_ZERO_TRANSFORM_BYPASS;
++    if (sps->delta_pic_order_always_zero_flag)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_DELTA_PIC_ORDER_ALWAYS_ZERO;
++    if (sps->gaps_in_frame_num_allowed_flag)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_GAPS_IN_FRAME_NUM_VALUE_ALLOWED;
++    if (sps->frame_mbs_only_flag)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY;
++    if (sps->mb_aff)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_MB_ADAPTIVE_FRAME_FIELD;
++    if (sps->direct_8x8_inference_flag)
++        ctrl->flags |= V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE;
++}
++
++static void fill_pps(struct v4l2_ctrl_h264_pps *ctrl, const H264Context *h)
++{
++    const SPS *sps = h->ps.sps;
++    const PPS *pps = h->ps.pps;
++    const H264SliceContext *sl = &h->slice_ctx[0];
++    int qp_bd_offset = 6 * (sps->bit_depth_luma - 8);
++
++    *ctrl = (struct v4l2_ctrl_h264_pps) {
++        .pic_parameter_set_id = sl->pps_id,
++        .seq_parameter_set_id = pps->sps_id,
++        .num_slice_groups_minus1 = pps->slice_group_count - 1,
++        .num_ref_idx_l0_default_active_minus1 = pps->ref_count[0] - 1,
++        .num_ref_idx_l1_default_active_minus1 = pps->ref_count[1] - 1,
++        .weighted_bipred_idc = pps->weighted_bipred_idc,
++        .pic_init_qp_minus26 = pps->init_qp - 26 - qp_bd_offset,
++        .pic_init_qs_minus26 = pps->init_qs - 26 - qp_bd_offset,
++        .chroma_qp_index_offset = pps->chroma_qp_index_offset[0],
++        .second_chroma_qp_index_offset = pps->chroma_qp_index_offset[1],
++    };
++
++    if (pps->cabac)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE;
++    if (pps->pic_order_present)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_BOTTOM_FIELD_PIC_ORDER_IN_FRAME_PRESENT;
++    if (pps->weighted_pred)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_WEIGHTED_PRED;
++    if (pps->deblocking_filter_parameters_present)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT;
++    if (pps->constrained_intra_pred)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED;
++    if (pps->redundant_pic_cnt_present)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_REDUNDANT_PIC_CNT_PRESENT;
++    if (pps->transform_8x8_mode)
++        ctrl->flags |= V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE;
++
++    /* FFmpeg always provide a scaling matrix */
++    ctrl->flags |= V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT;
++}
++
++static int v4l2_request_h264_start_frame(AVCodecContext *avctx,
++                                         av_unused const AVBufferRef *buf_ref,
++                                         av_unused const uint8_t *buffer,
++                                         av_unused uint32_t size)
++{
++    const H264Context *h = avctx->priv_data;
++    const PPS *pps = h->ps.pps;
++    const SPS *sps = h->ps.sps;
++    const H264SliceContext *sl = &h->slice_ctx[0];
++    V4L2RequestControlsH264 *controls = h->cur_pic_ptr->hwaccel_picture_private;
++
++    fill_sps(&controls->sps, h);
++    fill_pps(&controls->pps, h);
++
++    memcpy(controls->scaling_matrix.scaling_list_4x4, pps->scaling_matrix4, sizeof(controls->scaling_matrix.scaling_list_4x4));
++    memcpy(controls->scaling_matrix.scaling_list_8x8[0], pps->scaling_matrix8[0], sizeof(controls->scaling_matrix.scaling_list_8x8[0]));
++    memcpy(controls->scaling_matrix.scaling_list_8x8[1], pps->scaling_matrix8[3], sizeof(controls->scaling_matrix.scaling_list_8x8[1]));
++
++    if (sps->chroma_format_idc == 3) {
++        memcpy(controls->scaling_matrix.scaling_list_8x8[2], pps->scaling_matrix8[1], sizeof(controls->scaling_matrix.scaling_list_8x8[2]));
++        memcpy(controls->scaling_matrix.scaling_list_8x8[3], pps->scaling_matrix8[4], sizeof(controls->scaling_matrix.scaling_list_8x8[3]));
++        memcpy(controls->scaling_matrix.scaling_list_8x8[4], pps->scaling_matrix8[2], sizeof(controls->scaling_matrix.scaling_list_8x8[4]));
++        memcpy(controls->scaling_matrix.scaling_list_8x8[5], pps->scaling_matrix8[5], sizeof(controls->scaling_matrix.scaling_list_8x8[5]));
++    }
++
++    controls->decode_params = (struct v4l2_ctrl_h264_decode_params) {
++        .nal_ref_idc = h->nal_ref_idc,
++        .frame_num = h->poc.frame_num,
++        .top_field_order_cnt = h->cur_pic_ptr->field_poc[0] != INT_MAX ? h->cur_pic_ptr->field_poc[0] : 0,
++        .bottom_field_order_cnt = h->cur_pic_ptr->field_poc[1] != INT_MAX ? h->cur_pic_ptr->field_poc[1] : 0,
++        .idr_pic_id = sl->idr_pic_id,
++        .pic_order_cnt_lsb = sl->poc_lsb,
++        .delta_pic_order_cnt_bottom = sl->delta_poc_bottom,
++        .delta_pic_order_cnt0 = sl->delta_poc[0],
++        .delta_pic_order_cnt1 = sl->delta_poc[1],
++        /* Size in bits of dec_ref_pic_marking() syntax element. */
++        .dec_ref_pic_marking_bit_size = sl->ref_pic_marking_bit_size,
++        /* Size in bits of pic order count syntax. */
++        .pic_order_cnt_bit_size = sl->pic_order_cnt_bit_size,
++        .slice_group_change_cycle = 0, /* slice group not supported by FFmpeg */
++    };
++
++    if (h->picture_idr)
++        controls->decode_params.flags |= V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC;
++    if (FIELD_PICTURE(h))
++        controls->decode_params.flags |= V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC;
++    if (h->picture_structure == PICT_BOTTOM_FIELD)
++        controls->decode_params.flags |= V4L2_H264_DECODE_PARAM_FLAG_BOTTOM_FIELD;
++    if (sl->slice_type_nos == AV_PICTURE_TYPE_P)
++        controls->decode_params.flags |= V4L2_H264_DECODE_PARAM_FLAG_PFRAME;
++    if (sl->slice_type_nos == AV_PICTURE_TYPE_B)
++        controls->decode_params.flags |= V4L2_H264_DECODE_PARAM_FLAG_BFRAME;
++
++    fill_dpb(&controls->decode_params, h);
++
++    controls->first_slice = 1;
++    controls->num_slices = 0;
++
++    return ff_v4l2_request_reset_frame(avctx, h->cur_pic_ptr->f);
++}
++
++static int v4l2_request_h264_queue_decode(AVCodecContext *avctx, int last_slice)
++{
++    const H264Context *h = avctx->priv_data;
++    V4L2RequestControlsH264 *controls = h->cur_pic_ptr->hwaccel_picture_private;
++    V4L2RequestContextH264 *ctx = avctx->internal->hwaccel_priv_data;
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_H264_SPS,
++            .ptr = &controls->sps,
++            .size = sizeof(controls->sps),
++        },
++        {
++            .id = V4L2_CID_STATELESS_H264_PPS,
++            .ptr = &controls->pps,
++            .size = sizeof(controls->pps),
++        },
++        {
++            .id = V4L2_CID_STATELESS_H264_SCALING_MATRIX,
++            .ptr = &controls->scaling_matrix,
++            .size = sizeof(controls->scaling_matrix),
++        },
++        {
++            .id = V4L2_CID_STATELESS_H264_DECODE_PARAMS,
++            .ptr = &controls->decode_params,
++            .size = sizeof(controls->decode_params),
++        },
++        {
++            .id = V4L2_CID_STATELESS_H264_SLICE_PARAMS,
++            .ptr = &controls->slice_params,
++            .size = sizeof(controls->slice_params),
++        },
++        {
++            .id = V4L2_CID_STATELESS_H264_PRED_WEIGHTS,
++            .ptr = &controls->pred_weights,
++            .size = sizeof(controls->pred_weights),
++        },
++    };
++
++    if (ctx->decode_mode == V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED) {
++        int count = FF_ARRAY_ELEMS(control) - (controls->pred_weights_required ? 0 : 1);
++        return ff_v4l2_request_decode_slice(avctx, h->cur_pic_ptr->f, control, count, controls->first_slice, last_slice);
++    }
++
++    return ff_v4l2_request_decode_frame(avctx, h->cur_pic_ptr->f, control, FF_ARRAY_ELEMS(control) - 2);
++}
++
++static int v4l2_request_h264_decode_slice(AVCodecContext *avctx, const uint8_t *buffer, uint32_t size)
++{
++    const H264Context *h = avctx->priv_data;
++    const PPS *pps = h->ps.pps;
++    const H264SliceContext *sl = &h->slice_ctx[0];
++    V4L2RequestControlsH264 *controls = h->cur_pic_ptr->hwaccel_picture_private;
++    V4L2RequestContextH264 *ctx = avctx->internal->hwaccel_priv_data;
++    int i, ret, count;
++
++    if (ctx->decode_mode == V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED && controls->num_slices) {
++        ret = v4l2_request_h264_queue_decode(avctx, 0);
++        if (ret)
++            return ret;
++
++        ff_v4l2_request_reset_frame(avctx, h->cur_pic_ptr->f);
++        controls->first_slice = 0;
++    }
++
++    if (ctx->start_code == V4L2_STATELESS_H264_START_CODE_ANNEX_B) {
++        ret = ff_v4l2_request_append_output_buffer(avctx, h->cur_pic_ptr->f, nalu_slice_start_code, 3);
++        if (ret)
++            return ret;
++    }
++
++    ret = ff_v4l2_request_append_output_buffer(avctx, h->cur_pic_ptr->f, buffer, size);
++    if (ret)
++        return ret;
++
++    if (ctx->decode_mode != V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED)
++        return 0;
++
++    controls->slice_params = (struct v4l2_ctrl_h264_slice_params) {
++        /* Offset in bits to slice_data() from the beginning of this slice. */
++        .header_bit_size = get_bits_count(&sl->gb),
++
++        .first_mb_in_slice = sl->first_mb_addr,
++
++        .slice_type = ff_h264_get_slice_type(sl),
++        .colour_plane_id = 0, /* separate colour plane not supported by FFmpeg */
++        .redundant_pic_cnt = sl->redundant_pic_count,
++        .cabac_init_idc = sl->cabac_init_idc,
++        .slice_qp_delta = sl->qscale - pps->init_qp,
++        .slice_qs_delta = 0, /* not implemented by FFmpeg */
++        .disable_deblocking_filter_idc = sl->deblocking_filter < 2 ? !sl->deblocking_filter : sl->deblocking_filter,
++        .slice_alpha_c0_offset_div2 = sl->slice_alpha_c0_offset / 2,
++        .slice_beta_offset_div2 = sl->slice_beta_offset / 2,
++        .num_ref_idx_l0_active_minus1 = sl->list_count > 0 ? sl->ref_count[0] - 1 : 0,
++        .num_ref_idx_l1_active_minus1 = sl->list_count > 1 ? sl->ref_count[1] - 1 : 0,
++    };
++
++    if (sl->slice_type == AV_PICTURE_TYPE_B && sl->direct_spatial_mv_pred)
++        controls->slice_params.flags |= V4L2_H264_SLICE_FLAG_DIRECT_SPATIAL_MV_PRED;
++
++    /* V4L2_H264_SLICE_FLAG_SP_FOR_SWITCH: not implemented by FFmpeg */
++
++    controls->pred_weights_required = V4L2_H264_CTRL_PRED_WEIGHTS_REQUIRED(&controls->pps, &controls->slice_params);
++    if (controls->pred_weights_required) {
++        controls->pred_weights.chroma_log2_weight_denom = sl->pwt.chroma_log2_weight_denom;
++        controls->pred_weights.luma_log2_weight_denom = sl->pwt.luma_log2_weight_denom;
++    }
++
++    count = sl->list_count > 0 ? sl->ref_count[0] : 0;
++    for (i = 0; i < count; i++)
++        fill_ref_list(&controls->slice_params.ref_pic_list0[i], &controls->decode_params, &sl->ref_list[0][i]);
++    if (count && controls->pred_weights_required)
++        fill_weight_factors(&controls->pred_weights.weight_factors[0], 0, sl);
++
++    count = sl->list_count > 1 ? sl->ref_count[1] : 0;
++    for (i = 0; i < count; i++)
++        fill_ref_list(&controls->slice_params.ref_pic_list1[i], &controls->decode_params, &sl->ref_list[1][i]);
++    if (count && controls->pred_weights_required)
++        fill_weight_factors(&controls->pred_weights.weight_factors[1], 1, sl);
++
++    controls->num_slices++;
++    return 0;
++}
++
++static int v4l2_request_h264_end_frame(AVCodecContext *avctx)
++{
++    return v4l2_request_h264_queue_decode(avctx, 1);
++}
++
++static int v4l2_request_h264_set_controls(AVCodecContext *avctx)
++{
++    V4L2RequestContextH264 *ctx = avctx->internal->hwaccel_priv_data;
++
++    struct v4l2_ext_control control[] = {
++        { .id = V4L2_CID_STATELESS_H264_DECODE_MODE, },
++        { .id = V4L2_CID_STATELESS_H264_START_CODE, },
++    };
++
++    ctx->decode_mode = ff_v4l2_request_query_control_default_value(avctx, V4L2_CID_STATELESS_H264_DECODE_MODE);
++    if (ctx->decode_mode != V4L2_STATELESS_H264_DECODE_MODE_SLICE_BASED &&
++        ctx->decode_mode != V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED) {
++        av_log(avctx, AV_LOG_ERROR, "%s: unsupported decode mode, %d\n", __func__, ctx->decode_mode);
++        return AVERROR(EINVAL);
++    }
++
++    ctx->start_code = ff_v4l2_request_query_control_default_value(avctx, V4L2_CID_STATELESS_H264_START_CODE);
++    if (ctx->start_code != V4L2_STATELESS_H264_START_CODE_NONE &&
++        ctx->start_code != V4L2_STATELESS_H264_START_CODE_ANNEX_B) {
++        av_log(avctx, AV_LOG_ERROR, "%s: unsupported start code, %d\n", __func__, ctx->start_code);
++        return AVERROR(EINVAL);
++    }
++
++    control[0].value = ctx->decode_mode;
++    control[1].value = ctx->start_code;
++
++    return ff_v4l2_request_set_controls(avctx, control, FF_ARRAY_ELEMS(control));
++}
++
++static int v4l2_request_h264_init(AVCodecContext *avctx)
++{
++    const H264Context *h = avctx->priv_data;
++    struct v4l2_ctrl_h264_sps sps;
++    int ret;
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_H264_SPS,
++            .ptr = &sps,
++            .size = sizeof(sps),
++        },
++    };
++
++    fill_sps(&sps, h);
++
++    ret = ff_v4l2_request_init(avctx, V4L2_PIX_FMT_H264_SLICE, 4 * 1024 * 1024, control, FF_ARRAY_ELEMS(control));
++    if (ret)
++        return ret;
++
++    return v4l2_request_h264_set_controls(avctx);
++}
++
++const FFHWAccel ff_h264_v4l2request_hwaccel = {
++    .p.name           = "h264_v4l2request",
++    .p.type           = AVMEDIA_TYPE_VIDEO,
++    .p.id             = AV_CODEC_ID_H264,
++    .p.pix_fmt        = AV_PIX_FMT_DRM_PRIME,
++    .start_frame    = v4l2_request_h264_start_frame,
++    .decode_slice   = v4l2_request_h264_decode_slice,
++    .end_frame      = v4l2_request_h264_end_frame,
++    .frame_priv_data_size = sizeof(V4L2RequestControlsH264),
++    .init           = v4l2_request_h264_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestContextH264),
++    .frame_params   = ff_v4l2_request_frame_params,
++    .caps_internal  = HWACCEL_CAP_ASYNC_SAFE,
++};
+diff --git a/libavcodec/v4l2_request_hevc.c b/libavcodec/v4l2_request_hevc.c
+new file mode 100644
+index 0000000..9ebafa6
+--- /dev/null
++++ b/libavcodec/v4l2_request_hevc.c
+@@ -0,0 +1,690 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "hevc/hevcdec.h"
++#include "libavutil/mem.h"
++#include "hwconfig.h"
++#include "internal.h"
++#include "v4l2_request.h"
++
++/*
++ * meson-amvdec advertises AMVDEC_HEVC_MAX_SLICES = 800 for
++ * V4L2_CID_STATELESS_HEVC_SLICE_PARAMS. Refusing anything above this array's
++ * size aborted initialisation with "unsupported max slices, 800" before a
++ * single frame was decoded, so match the driver's capacity: the array can
++ * really hold what the driver accepts.
++ */
++#define MAX_SLICES 800
++#define V4L2_HEVC_CONTROLS_MAX 6
++
++typedef struct V4L2RequestControlsHEVC {
++    struct v4l2_ctrl_hevc_sps sps;
++    struct v4l2_ctrl_hevc_pps pps;
++    struct v4l2_ctrl_hevc_decode_params dec_params;
++    struct v4l2_ctrl_hevc_scaling_matrix scaling_matrix;
++    struct v4l2_ctrl_hevc_slice_params slice_params[MAX_SLICES];
++    __u32 *entry_point_offsets;
++    unsigned int num_entry_point_offsets;
++    int first_slice;
++    int num_slices;
++} V4L2RequestControlsHEVC;
++
++typedef struct V4L2RequestContextHEVC {
++    V4L2RequestContext base;
++    unsigned int decode_mode;
++    unsigned int start_code;
++    __u32 max_slices;
++    unsigned int supports_entry_point_offsets;
++    unsigned int supports_slices;
++    unsigned int supports_scaling_matrix;
++} V4L2RequestContextHEVC;
++
++static uint8_t nalu_slice_start_code[] = { 0x00, 0x00, 0x01 };
++
++static void v4l2_request_hevc_fill_pred_table(const HEVCContext *h, struct v4l2_hevc_pred_weight_table *table)
++{
++    int32_t luma_weight_denom, chroma_weight_denom;
++    const SliceHeader *sh = &h->sh;
++
++    if (sh->slice_type == HEVC_SLICE_I ||
++        (sh->slice_type == HEVC_SLICE_P && !h->pps->weighted_pred_flag) ||
++        (sh->slice_type == HEVC_SLICE_B && !h->pps->weighted_bipred_flag))
++        return;
++
++    table->luma_log2_weight_denom = sh->luma_log2_weight_denom;
++
++    if (h->pps->sps->chroma_format_idc)
++        table->delta_chroma_log2_weight_denom = sh->chroma_log2_weight_denom - sh->luma_log2_weight_denom;
++
++    luma_weight_denom = (1 << sh->luma_log2_weight_denom);
++    chroma_weight_denom = (1 << sh->chroma_log2_weight_denom);
++
++    for (int i = 0; i < 15 && i < sh->nb_refs[L0]; i++) {
++        table->delta_luma_weight_l0[i] = sh->luma_weight_l0[i] - luma_weight_denom;
++        table->luma_offset_l0[i] = sh->luma_offset_l0[i];
++        table->delta_chroma_weight_l0[i][0] = sh->chroma_weight_l0[i][0] - chroma_weight_denom;
++        table->delta_chroma_weight_l0[i][1] = sh->chroma_weight_l0[i][1] - chroma_weight_denom;
++        table->chroma_offset_l0[i][0] = sh->chroma_offset_l0[i][0];
++        table->chroma_offset_l0[i][1] = sh->chroma_offset_l0[i][1];
++    }
++
++    if (sh->slice_type != HEVC_SLICE_B)
++        return;
++
++    for (int i = 0; i < 15 && i < sh->nb_refs[L1]; i++) {
++        table->delta_luma_weight_l1[i] = sh->luma_weight_l1[i] - luma_weight_denom;
++        table->luma_offset_l1[i] = sh->luma_offset_l1[i];
++        table->delta_chroma_weight_l1[i][0] = sh->chroma_weight_l1[i][0] - chroma_weight_denom;
++        table->delta_chroma_weight_l1[i][1] = sh->chroma_weight_l1[i][1] - chroma_weight_denom;
++        table->chroma_offset_l1[i][0] = sh->chroma_offset_l1[i][0];
++        table->chroma_offset_l1[i][1] = sh->chroma_offset_l1[i][1];
++    }
++}
++
++static uint8_t get_ref_pic_index(const HEVCContext *h, const HEVCFrame *frame,
++                                 struct v4l2_ctrl_hevc_decode_params *dec_params)
++{
++    uint64_t timestamp;
++
++    if (!frame)
++        return 0;
++
++    timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
++
++    for (uint8_t i = 0; i < dec_params->num_active_dpb_entries; i++) {
++        struct v4l2_hevc_dpb_entry *entry = &dec_params->dpb[i];
++        if (entry->timestamp == timestamp)
++            return i;
++    }
++
++    return 0;
++}
++
++static void fill_dec_params(struct v4l2_ctrl_hevc_decode_params *dec_params, const HEVCContext *h)
++{
++    const HEVCFrame *pic = h->cur_frame;
++    const SliceHeader *sh = &h->sh;
++    int i, entries = 0;
++
++    *dec_params = (struct v4l2_ctrl_hevc_decode_params) {
++        .pic_order_cnt_val = pic->poc, /* FIXME: is this same as slice_params->slice_pic_order_cnt ? */
++        .short_term_ref_pic_set_size = sh->short_term_ref_pic_set_size,
++        .long_term_ref_pic_set_size = sh->long_term_ref_pic_set_size,
++        .num_poc_st_curr_before = h->rps[ST_CURR_BEF].nb_refs,
++        .num_poc_st_curr_after = h->rps[ST_CURR_AFT].nb_refs,
++        .num_poc_lt_curr = h->rps[LT_CURR].nb_refs,
++    };
++
++    for (i = 0; i < FF_ARRAY_ELEMS(h->layers[h->cur_layer].DPB); i++) {
++        const HEVCFrame *frame = &h->layers[h->cur_layer].DPB[i];
++        if (frame != pic && (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
++            struct v4l2_hevc_dpb_entry *entry = &dec_params->dpb[entries++];
++
++            entry->timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
++            entry->field_pic = !!(frame->f->flags & AV_FRAME_FLAG_INTERLACED);
++            entry->flags = 0;
++            if (frame->flags & HEVC_FRAME_FLAG_LONG_REF)
++                entry->flags |= V4L2_HEVC_DPB_ENTRY_LONG_TERM_REFERENCE;
++
++            entry->pic_order_cnt_val = frame->poc;
++        }
++    }
++
++    dec_params->num_active_dpb_entries = entries;
++
++    if (IS_IRAP(h))
++        dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_IRAP_PIC;
++
++    if (IS_IDR(h))
++        dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_IDR_PIC;
++
++    if (sh->no_output_of_prior_pics_flag)
++        dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
++
++    for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
++        dec_params->poc_st_curr_before[i] = get_ref_pic_index(h, h->rps[ST_CURR_BEF].ref[i], dec_params);
++        dec_params->poc_st_curr_after[i] = get_ref_pic_index(h, h->rps[ST_CURR_AFT].ref[i], dec_params);
++        dec_params->poc_lt_curr[i] = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
++    }
++}
++
++static int v4l2_request_hevc_fill_slice_params(const HEVCContext *h,
++                                               V4L2RequestControlsHEVC *controls,
++                                               int slice)
++{
++    struct v4l2_ctrl_hevc_slice_params *slice_params = &controls->slice_params[slice];
++    struct v4l2_ctrl_hevc_decode_params *dec_params = &controls->dec_params;
++    const HEVCFrame *pic = h->cur_frame;
++    const SliceHeader *sh = &h->sh;
++    RefPicList *rpl;
++    int i;
++
++    *slice_params = (struct v4l2_ctrl_hevc_slice_params) {
++        .bit_size = 0,
++        .data_byte_offset = sh->data_offset,
++        .num_entry_point_offsets = sh->num_entry_point_offsets,
++
++        /* ISO/IEC 23008-2, ITU-T Rec. H.265: NAL unit header */
++        .nal_unit_type = h->nal_unit_type,
++        .nuh_temporal_id_plus1 = h->temporal_id + 1,
++
++        /* ISO/IEC 23008-2, ITU-T Rec. H.265: General slice segment header */
++        .slice_type = sh->slice_type,
++        .colour_plane_id = sh->colour_plane_id,
++        .slice_pic_order_cnt = pic->poc,
++        .num_ref_idx_l0_active_minus1 = sh->nb_refs[L0] ? sh->nb_refs[L0] - 1 : 0,
++        .num_ref_idx_l1_active_minus1 = sh->nb_refs[L1] ? sh->nb_refs[L1] - 1 : 0,
++        .collocated_ref_idx = sh->slice_temporal_mvp_enabled_flag ? sh->collocated_ref_idx : 0,
++        .five_minus_max_num_merge_cand = sh->slice_type == HEVC_SLICE_I ? 0 : 5 - sh->max_num_merge_cand,
++        .slice_qp_delta = sh->slice_qp_delta,
++        .slice_cb_qp_offset = sh->slice_cb_qp_offset,
++        .slice_cr_qp_offset = sh->slice_cr_qp_offset,
++        .slice_act_y_qp_offset = 0,
++        .slice_act_cb_qp_offset = 0,
++        .slice_act_cr_qp_offset = 0,
++        .slice_beta_offset_div2 = sh->beta_offset / 2,
++        .slice_tc_offset_div2 = sh->tc_offset / 2,
++
++        /* ISO/IEC 23008-2, ITU-T Rec. H.265: Picture timing SEI message */
++        .pic_struct = h->sei.picture_timing.picture_struct,
++
++        /* ISO/IEC 23008-2, ITU-T Rec. H.265: General slice segment header */
++        .slice_segment_addr = sh->slice_segment_addr,
++        .short_term_ref_pic_set_size = sh->short_term_ref_pic_set_size,
++        .long_term_ref_pic_set_size = sh->long_term_ref_pic_set_size,
++    };
++
++    if (sh->slice_sample_adaptive_offset_flag[0])
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_SAO_LUMA;
++
++    if (sh->slice_sample_adaptive_offset_flag[1])
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_SAO_CHROMA;
++
++    if (sh->slice_temporal_mvp_enabled_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_TEMPORAL_MVP_ENABLED;
++
++    if (sh->mvd_l1_zero_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_MVD_L1_ZERO;
++
++    if (sh->cabac_init_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_CABAC_INIT;
++
++    if (sh->collocated_list == L0)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_COLLOCATED_FROM_L0;
++
++    /* TODO: V4L2_HEVC_SLICE_PARAMS_FLAG_USE_INTEGER_MV */
++
++    if (sh->disable_deblocking_filter_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_DEBLOCKING_FILTER_DISABLED;
++
++    if (sh->slice_loop_filter_across_slices_enabled_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_LOOP_FILTER_ACROSS_SLICES_ENABLED;
++
++    if (sh->dependent_slice_segment_flag)
++        slice_params->flags |= V4L2_HEVC_SLICE_PARAMS_FLAG_DEPENDENT_SLICE_SEGMENT;
++
++    if (sh->slice_type != HEVC_SLICE_I) {
++        rpl = &h->cur_frame->refPicList[0];
++        for (i = 0; i < rpl->nb_refs; i++)
++            slice_params->ref_idx_l0[i] = get_ref_pic_index(h, rpl->ref[i], dec_params);
++    }
++
++    if (sh->slice_type == HEVC_SLICE_B) {
++        rpl = &h->cur_frame->refPicList[1];
++        for (i = 0; i < rpl->nb_refs; i++)
++            slice_params->ref_idx_l1[i] = get_ref_pic_index(h, rpl->ref[i], dec_params);
++    }
++
++    v4l2_request_hevc_fill_pred_table(h, &slice_params->pred_weight_table);
++
++    if (controls->num_entry_point_offsets < sh->num_entry_point_offsets) {
++        av_freep(&controls->entry_point_offsets);
++        controls->entry_point_offsets = av_mallocz(sizeof(*controls->entry_point_offsets) * sh->num_entry_point_offsets);
++        if (!controls->entry_point_offsets)
++            return AVERROR(ENOMEM);
++        controls->num_entry_point_offsets = sh->num_entry_point_offsets;
++    }
++
++    for (i = 0; i < sh->num_entry_point_offsets; i++)
++        controls->entry_point_offsets[i] = sh->entry_point_offset[i];
++
++    return 0;
++}
++
++static void fill_sps(struct v4l2_ctrl_hevc_sps *ctrl, const HEVCContext *h)
++{
++    const HEVCSPS *sps = h->pps->sps;
++    const HEVCPPS *pps = h->pps;
++
++    /* ISO/IEC 23008-2, ITU-T Rec. H.265: Sequence parameter set */
++    *ctrl = (struct v4l2_ctrl_hevc_sps) {
++        .video_parameter_set_id = sps->vps_id,
++        .seq_parameter_set_id = pps->sps_id,
++        .pic_width_in_luma_samples = sps->width,
++        .pic_height_in_luma_samples = sps->height,
++        .bit_depth_luma_minus8 = sps->bit_depth - 8,
++        .bit_depth_chroma_minus8 = sps->bit_depth_chroma - 8,
++        .log2_max_pic_order_cnt_lsb_minus4 = sps->log2_max_poc_lsb - 4,
++        .sps_max_dec_pic_buffering_minus1 = sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering - 1,
++        .sps_max_num_reorder_pics = sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics,
++        .sps_max_latency_increase_plus1 = sps->temporal_layer[sps->max_sub_layers - 1].max_latency_increase + 1,
++        .log2_min_luma_coding_block_size_minus3 = sps->log2_min_cb_size - 3,
++        .log2_diff_max_min_luma_coding_block_size = sps->log2_diff_max_min_coding_block_size,
++        .log2_min_luma_transform_block_size_minus2 = sps->log2_min_tb_size - 2,
++        .log2_diff_max_min_luma_transform_block_size = sps->log2_max_trafo_size - sps->log2_min_tb_size,
++        .max_transform_hierarchy_depth_inter = sps->max_transform_hierarchy_depth_inter,
++        .max_transform_hierarchy_depth_intra = sps->max_transform_hierarchy_depth_intra,
++        .pcm_sample_bit_depth_luma_minus1 = sps->pcm.bit_depth - 1,
++        .pcm_sample_bit_depth_chroma_minus1 = sps->pcm.bit_depth_chroma - 1,
++        .log2_min_pcm_luma_coding_block_size_minus3 = sps->pcm.log2_min_pcm_cb_size - 3,
++        .log2_diff_max_min_pcm_luma_coding_block_size = sps->pcm.log2_max_pcm_cb_size - sps->pcm.log2_min_pcm_cb_size,
++        .num_short_term_ref_pic_sets = sps->nb_st_rps,
++        .num_long_term_ref_pics_sps = sps->num_long_term_ref_pics_sps,
++        .chroma_format_idc = sps->chroma_format_idc,
++        .sps_max_sub_layers_minus1 = sps->max_sub_layers - 1,
++    };
++
++    if (sps->separate_colour_plane)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SEPARATE_COLOUR_PLANE;
++
++    if (sps->scaling_list_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SCALING_LIST_ENABLED;
++
++    if (sps->amp_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_AMP_ENABLED;
++
++    if (sps->sao_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SAMPLE_ADAPTIVE_OFFSET;
++
++    if (sps->pcm_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_PCM_ENABLED;
++
++    if (sps->pcm_loop_filter_disabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_PCM_LOOP_FILTER_DISABLED;
++
++    if (sps->long_term_ref_pics_present)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_LONG_TERM_REF_PICS_PRESENT;
++
++    if (sps->temporal_mvp_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_SPS_TEMPORAL_MVP_ENABLED;
++
++    if (sps->strong_intra_smoothing_enabled)
++        ctrl->flags |= V4L2_HEVC_SPS_FLAG_STRONG_INTRA_SMOOTHING_ENABLED;
++}
++
++static int v4l2_request_hevc_start_frame(AVCodecContext *avctx,
++                                         av_unused const AVBufferRef *buf_ref,
++                                         av_unused const uint8_t *buffer,
++                                         av_unused uint32_t size)
++{
++    const HEVCContext *h = avctx->priv_data;
++    const HEVCPPS *pps = h->pps;
++    const HEVCSPS *sps = h->pps->sps;
++    const ScalingList *sl = pps->scaling_list_data_present_flag ?
++                            &pps->scaling_list :
++                            sps->scaling_list_enabled ?
++                            &sps->scaling_list : NULL;
++    V4L2RequestControlsHEVC *controls = h->cur_frame->hwaccel_picture_private;
++    const SliceHeader *sh = &h->sh;
++
++    fill_sps(&controls->sps, h);
++    fill_dec_params(&controls->dec_params, h);
++
++    if (sl) {
++        for (int i = 0; i < 6; i++) {
++            for (int j = 0; j < 16; j++)
++                controls->scaling_matrix.scaling_list_4x4[i][j] = sl->sl[0][i][j];
++            for (int j = 0; j < 64; j++) {
++                controls->scaling_matrix.scaling_list_8x8[i][j]   = sl->sl[1][i][j];
++                controls->scaling_matrix.scaling_list_16x16[i][j] = sl->sl[2][i][j];
++                if (i < 2)
++                    controls->scaling_matrix.scaling_list_32x32[i][j] = sl->sl[3][i * 3][j];
++            }
++            controls->scaling_matrix.scaling_list_dc_coef_16x16[i] = sl->sl_dc[0][i];
++            if (i < 2)
++                controls->scaling_matrix.scaling_list_dc_coef_32x32[i] = sl->sl_dc[1][i * 3];
++        }
++    }
++
++    /* ISO/IEC 23008-2, ITU-T Rec. H.265: Picture parameter set */
++    controls->pps = (struct v4l2_ctrl_hevc_pps) {
++        .pic_parameter_set_id = sh->pps_id,
++        .num_extra_slice_header_bits = pps->num_extra_slice_header_bits,
++        .num_ref_idx_l0_default_active_minus1 = pps->num_ref_idx_l0_default_active - 1,
++        .num_ref_idx_l1_default_active_minus1 = pps->num_ref_idx_l1_default_active - 1,
++        .init_qp_minus26 = pps->pic_init_qp_minus26,
++        .diff_cu_qp_delta_depth = pps->diff_cu_qp_delta_depth,
++        .pps_cb_qp_offset = pps->cb_qp_offset,
++        .pps_cr_qp_offset = pps->cr_qp_offset,
++        .pps_beta_offset_div2 = pps->beta_offset / 2,
++        .pps_tc_offset_div2 = pps->tc_offset / 2,
++        .log2_parallel_merge_level_minus2 = pps->log2_parallel_merge_level - 2,
++    };
++
++    if (pps->dependent_slice_segments_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_DEPENDENT_SLICE_SEGMENT_ENABLED;
++
++    if (pps->output_flag_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_OUTPUT_FLAG_PRESENT;
++
++    if (pps->sign_data_hiding_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_SIGN_DATA_HIDING_ENABLED;
++
++    if (pps->cabac_init_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_CABAC_INIT_PRESENT;
++
++    if (pps->constrained_intra_pred_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_CONSTRAINED_INTRA_PRED;
++
++    if (pps->transform_skip_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_TRANSFORM_SKIP_ENABLED;
++
++    if (pps->cu_qp_delta_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_CU_QP_DELTA_ENABLED;
++
++    if (pps->pic_slice_level_chroma_qp_offsets_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_PPS_SLICE_CHROMA_QP_OFFSETS_PRESENT;
++
++    if (pps->weighted_pred_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_WEIGHTED_PRED;
++
++    if (pps->weighted_bipred_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_WEIGHTED_BIPRED;
++
++    if (pps->transquant_bypass_enable_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_TRANSQUANT_BYPASS_ENABLED;
++
++    if (pps->tiles_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_TILES_ENABLED;
++
++    if (pps->entropy_coding_sync_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_ENTROPY_CODING_SYNC_ENABLED;
++
++    if (pps->loop_filter_across_tiles_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_LOOP_FILTER_ACROSS_TILES_ENABLED;
++
++    if (pps->seq_loop_filter_across_slices_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_PPS_LOOP_FILTER_ACROSS_SLICES_ENABLED;
++
++    if (pps->deblocking_filter_override_enabled_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_DEBLOCKING_FILTER_OVERRIDE_ENABLED;
++
++    if (pps->disable_dbf)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_PPS_DISABLE_DEBLOCKING_FILTER;
++
++    if (pps->lists_modification_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_LISTS_MODIFICATION_PRESENT;
++
++    if (pps->slice_header_extension_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_SLICE_SEGMENT_HEADER_EXTENSION_PRESENT;
++
++    if (pps->deblocking_filter_control_present_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT;
++
++    if (pps->uniform_spacing_flag)
++        controls->pps.flags |= V4L2_HEVC_PPS_FLAG_UNIFORM_SPACING;
++
++    if (pps->tiles_enabled_flag) {
++        controls->pps.num_tile_columns_minus1 = pps->num_tile_columns - 1;
++        controls->pps.num_tile_rows_minus1 = pps->num_tile_rows - 1;
++
++        for (int i = 0; i < pps->num_tile_columns; i++)
++            controls->pps.column_width_minus1[i] = pps->column_width[i] - 1;
++
++        for (int i = 0; i < pps->num_tile_rows; i++)
++            controls->pps.row_height_minus1[i] = pps->row_height[i] - 1;
++    }
++
++    controls->first_slice = 1;
++    controls->num_slices = 0;
++    controls->num_entry_point_offsets = 0;
++
++    return ff_v4l2_request_reset_frame(avctx, h->cur_frame->f);
++}
++
++static int v4l2_request_hevc_queue_decode(AVCodecContext *avctx, int last_slice)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestControlsHEVC *controls = h->cur_frame->hwaccel_picture_private;
++    struct v4l2_ctrl_hevc_slice_params *first_slice_params = &controls->slice_params[0];
++    V4L2RequestContextHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    int num_controls = 0;
++
++    struct v4l2_ext_control control[V4L2_HEVC_CONTROLS_MAX] = {};
++
++    control[num_controls++] = (struct v4l2_ext_control) {
++        .id = V4L2_CID_STATELESS_HEVC_SPS,
++        .ptr = &controls->sps,
++        .size = sizeof(controls->sps),
++    };
++
++    control[num_controls++] = (struct v4l2_ext_control) {
++        .id = V4L2_CID_STATELESS_HEVC_PPS,
++        .ptr = &controls->pps,
++        .size = sizeof(controls->pps),
++    };
++
++    control[num_controls++] = (struct v4l2_ext_control) {
++        .id = V4L2_CID_STATELESS_HEVC_DECODE_PARAMS,
++        .ptr = &controls->dec_params,
++        .size = sizeof(controls->dec_params),
++    };
++
++    if (ctx->supports_scaling_matrix) {
++        control[num_controls++] = (struct v4l2_ext_control) {
++            .id = V4L2_CID_STATELESS_HEVC_SCALING_MATRIX,
++            .ptr = &controls->scaling_matrix,
++            .size = sizeof(controls->scaling_matrix),
++        };
++    }
++
++    if (ctx->supports_slices) {
++        control[num_controls++] = (struct v4l2_ext_control) {
++            .id = V4L2_CID_STATELESS_HEVC_SLICE_PARAMS,
++            .ptr = &controls->slice_params,
++            .size = sizeof(*first_slice_params) * controls->num_slices,
++        };
++    }
++
++    //this assumes that decoders supporting entry_point_offsets submit a single slice per request
++    if (ctx->supports_entry_point_offsets && first_slice_params->num_entry_point_offsets > 0) {
++        control[num_controls++] = (struct v4l2_ext_control) {
++            .id = V4L2_CID_STATELESS_HEVC_ENTRY_POINT_OFFSETS,
++            .ptr = controls->entry_point_offsets,
++            .size = sizeof(*controls->entry_point_offsets) * first_slice_params->num_entry_point_offsets,
++        };
++    }
++
++    if (ctx->decode_mode == V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED)
++        return ff_v4l2_request_decode_slice(avctx, h->cur_frame->f, control, num_controls, controls->first_slice, last_slice);
++
++    return ff_v4l2_request_decode_frame(avctx, h->cur_frame->f, control, num_controls);
++}
++
++static int v4l2_request_hevc_decode_slice(AVCodecContext *avctx, const uint8_t *buffer, uint32_t size)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestControlsHEVC *controls = h->cur_frame->hwaccel_picture_private;
++    V4L2RequestContextHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)h->cur_frame->f->data[0];
++    int ret, slice = FFMIN(controls->num_slices, MAX_SLICES - 1);
++
++    if (ctx->decode_mode == V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED && slice) {
++        ret = v4l2_request_hevc_queue_decode(avctx, 0);
++        if (ret)
++            return ret;
++
++        ff_v4l2_request_reset_frame(avctx, h->cur_frame->f);
++        slice = controls->num_slices = 0;
++        controls->first_slice = 0;
++    }
++
++    ret = v4l2_request_hevc_fill_slice_params(h, controls, slice);
++    if (ret)
++        return ret;
++
++    if (ctx->start_code == V4L2_STATELESS_HEVC_START_CODE_ANNEX_B) {
++        ret = ff_v4l2_request_append_output_buffer(avctx, h->cur_frame->f, nalu_slice_start_code, 3);
++        if (ret)
++            return ret;
++    }
++
++    ret = ff_v4l2_request_append_output_buffer(avctx, h->cur_frame->f, buffer, size);
++    if (ret)
++        return ret;
++
++    controls->slice_params[slice].bit_size = req->output.used * 8; //FIXME
++    controls->num_slices++;
++    return 0;
++}
++
++static int v4l2_request_hevc_end_frame(AVCodecContext *avctx)
++{
++    const HEVCContext *h = avctx->priv_data;
++    V4L2RequestControlsHEVC *controls = h->cur_frame->hwaccel_picture_private;
++    int ret;
++
++    ret = v4l2_request_hevc_queue_decode(avctx, 1);
++
++    av_freep(&controls->entry_point_offsets);
++
++    return ret;
++}
++
++static int v4l2_request_hevc_set_controls(AVCodecContext *avctx)
++{
++    V4L2RequestContextHEVC *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    struct v4l2_ext_control control[] = {
++        { .id = V4L2_CID_STATELESS_HEVC_DECODE_MODE, },
++        { .id = V4L2_CID_STATELESS_HEVC_START_CODE, },
++    };
++    struct v4l2_query_ext_ctrl entry_point_offsets = {
++        .id = V4L2_CID_STATELESS_HEVC_ENTRY_POINT_OFFSETS,
++    };
++    struct v4l2_query_ext_ctrl slice_params = {
++        .id = V4L2_CID_STATELESS_HEVC_SLICE_PARAMS,
++    };
++    struct v4l2_query_ext_ctrl scaling_matrix = {
++        .id = V4L2_CID_STATELESS_HEVC_SCALING_MATRIX,
++    };
++
++    ctx->decode_mode = ff_v4l2_request_query_control_default_value(avctx, V4L2_CID_STATELESS_HEVC_DECODE_MODE);
++    if (ctx->decode_mode != V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED &&
++        ctx->decode_mode != V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED) {
++        av_log(avctx, AV_LOG_ERROR, "%s: unsupported decode mode, %d\n", __func__, ctx->decode_mode);
++        return AVERROR(EINVAL);
++    }
++
++    ctx->start_code = ff_v4l2_request_query_control_default_value(avctx, V4L2_CID_STATELESS_HEVC_START_CODE);
++    if (ctx->start_code != V4L2_STATELESS_HEVC_START_CODE_NONE &&
++        ctx->start_code != V4L2_STATELESS_HEVC_START_CODE_ANNEX_B) {
++        av_log(avctx, AV_LOG_ERROR, "%s: unsupported start code, %d\n", __func__, ctx->start_code);
++        return AVERROR(EINVAL);
++    }
++
++    ret = ff_v4l2_request_query_control(avctx, &entry_point_offsets);
++    if (ret)
++        ctx->supports_entry_point_offsets = 0;
++    else
++        ctx->supports_entry_point_offsets = 1;
++
++    ret = ff_v4l2_request_query_control(avctx, &slice_params);
++    if (ret) {
++        ctx->supports_slices = 0;
++        ctx->max_slices = 0;
++        if (ctx->decode_mode == V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED) {
++            av_log(avctx, AV_LOG_ERROR, "%s: decoder is slice-based, \
++                but doesn't support V4L2_CID_STATELESS_HEVC_SLICE_PARAMS control \n", __func__);
++            return AVERROR(EINVAL);
++        }
++
++        if (ctx->supports_entry_point_offsets) {
++            av_log(avctx, AV_LOG_ERROR, "%s: decoder supports entry_point_offsets, \
++                but doesn't support V4L2_CID_STATELESS_HEVC_SLICE_PARAMS control \n", __func__);
++            return AVERROR(EINVAL);
++        }
++    } else {
++        ctx->supports_slices = 1;
++        ctx->max_slices = slice_params.dims[0];
++        if (ctx->max_slices > MAX_SLICES) {
++            av_log(avctx, AV_LOG_ERROR, "%s: unsupported max slices, %u\n", __func__, ctx->max_slices);
++            return AVERROR(EINVAL);
++        }
++    }
++
++    ret = ff_v4l2_request_query_control(avctx, &scaling_matrix);
++    if (ret)
++        ctx->supports_scaling_matrix = 0;
++    else
++        ctx->supports_scaling_matrix = 1;
++
++    av_log(avctx, AV_LOG_DEBUG, "%s: decoder is %s and supports slices %d, supports entry_point_offsets: %d supports scaling_matrix: %d max slices: %u\n",
++           __func__,
++          ctx->decode_mode == V4L2_STATELESS_HEVC_DECODE_MODE_SLICE_BASED ? "slice based" : "frame based",
++          ctx->supports_slices,
++          ctx->supports_entry_point_offsets,
++          ctx->supports_scaling_matrix,
++          ctx->max_slices
++    );
++
++    control[0].value = ctx->decode_mode;
++    control[1].value = ctx->start_code;
++
++    return ff_v4l2_request_set_controls(avctx, control, FF_ARRAY_ELEMS(control));
++}
++
++static int v4l2_request_hevc_init(AVCodecContext *avctx)
++{
++    const HEVCContext *h = avctx->priv_data;
++    struct v4l2_ctrl_hevc_sps sps;
++    int ret;
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_HEVC_SPS,
++            .ptr = &sps,
++            .size = sizeof(sps),
++        },
++    };
++
++    fill_sps(&sps, h);
++
++    ret = ff_v4l2_request_init(avctx, V4L2_PIX_FMT_HEVC_SLICE, 4 * 1024 * 1024, control, FF_ARRAY_ELEMS(control));
++    if (ret)
++        return ret;
++
++    return v4l2_request_hevc_set_controls(avctx);
++}
++
++const FFHWAccel ff_hevc_v4l2request_hwaccel = {
++    .p.name           = "hevc_v4l2request",
++    .p.type           = AVMEDIA_TYPE_VIDEO,
++    .p.id             = AV_CODEC_ID_HEVC,
++    .p.pix_fmt        = AV_PIX_FMT_DRM_PRIME,
++    .start_frame    = v4l2_request_hevc_start_frame,
++    .decode_slice   = v4l2_request_hevc_decode_slice,
++    .end_frame      = v4l2_request_hevc_end_frame,
++    .frame_priv_data_size = sizeof(V4L2RequestControlsHEVC),
++    .init           = v4l2_request_hevc_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestContextHEVC),
++    .frame_params   = ff_v4l2_request_frame_params,
++    .caps_internal  = HWACCEL_CAP_ASYNC_SAFE,
++};
+diff --git a/libavcodec/v4l2_request_mpeg2.c b/libavcodec/v4l2_request_mpeg2.c
+new file mode 100644
+index 0000000..a3d54a7
+--- /dev/null
++++ b/libavcodec/v4l2_request_mpeg2.c
+@@ -0,0 +1,161 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "hwconfig.h"
++#include "mathops.h"
++#include "mpegvideo.h"
++#include "v4l2_request.h"
++
++typedef struct V4L2RequestControlsMPEG2 {
++    struct v4l2_ctrl_mpeg2_sequence sequence;
++    struct v4l2_ctrl_mpeg2_picture picture;
++    struct v4l2_ctrl_mpeg2_quantisation quantisation;
++} V4L2RequestControlsMPEG2;
++
++static int v4l2_request_mpeg2_start_frame(AVCodecContext *avctx,
++                                          av_unused const AVBufferRef *buf_ref,
++                                          av_unused const uint8_t *buffer,
++                                          av_unused uint32_t size)
++{
++    const MpegEncContext *s = avctx->priv_data;
++    V4L2RequestControlsMPEG2 *controls = s->cur_pic.ptr->hwaccel_picture_private;
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)s->cur_pic.ptr->f->data[0];
++
++    controls->sequence = (struct v4l2_ctrl_mpeg2_sequence) {
++        /* ISO/IEC 13818-2, ITU-T Rec. H.262: Sequence header */
++        .horizontal_size = s->width,
++        .vertical_size = s->height,
++        .vbv_buffer_size = req->output.size,
++
++        /* ISO/IEC 13818-2, ITU-T Rec. H.262: Sequence extension */
++        .profile_and_level_indication = 0,
++        .chroma_format = s->chroma_format,
++    };
++
++    if (s->progressive_sequence)
++        controls->sequence.flags |= V4L2_MPEG2_SEQ_FLAG_PROGRESSIVE;
++
++    controls->picture = (struct v4l2_ctrl_mpeg2_picture) {
++        /* ISO/IEC 13818-2, ITU-T Rec. H.262: Picture header */
++        .picture_coding_type = s->pict_type,
++
++        /* ISO/IEC 13818-2, ITU-T Rec. H.262: Picture coding extension */
++        .f_code[0][0] = s->mpeg_f_code[0][0],
++        .f_code[0][1] = s->mpeg_f_code[0][1],
++        .f_code[1][0] = s->mpeg_f_code[1][0],
++        .f_code[1][1] = s->mpeg_f_code[1][1],
++        .picture_structure = s->picture_structure,
++        .intra_dc_precision = s->intra_dc_precision,
++    };
++
++    if (s->top_field_first)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_TOP_FIELD_FIRST;
++
++    if (s->frame_pred_frame_dct)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_FRAME_PRED_DCT;
++
++    if (s->concealment_motion_vectors)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_CONCEALMENT_MV;
++
++    if (s->intra_vlc_format)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_INTRA_VLC;
++
++    if (s->q_scale_type)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_Q_SCALE_TYPE;
++
++    if (s->alternate_scan)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_ALT_SCAN;
++
++    if (s->repeat_first_field)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_REPEAT_FIRST;
++
++    if (s->progressive_frame)
++        controls->picture.flags |= V4L2_MPEG2_PIC_FLAG_PROGRESSIVE;
++
++    switch (s->pict_type) {
++    case AV_PICTURE_TYPE_B:
++        controls->picture.backward_ref_ts = s->next_pic.ptr ? ff_v4l2_request_get_capture_timestamp(s->next_pic.ptr->f) : 0;
++        // fall-through
++    case AV_PICTURE_TYPE_P:
++        controls->picture.forward_ref_ts = s->last_pic.ptr ? ff_v4l2_request_get_capture_timestamp(s->last_pic.ptr->f) : 0;
++    }
++
++    for (int i = 0; i < 64; i++) {
++        int n = s->idsp.idct_permutation[ff_zigzag_direct[i]];
++        controls->quantisation.intra_quantiser_matrix[i] = s->intra_matrix[n];
++        controls->quantisation.non_intra_quantiser_matrix[i] = s->inter_matrix[n];
++        controls->quantisation.chroma_intra_quantiser_matrix[i] = s->chroma_intra_matrix[n];
++        controls->quantisation.chroma_non_intra_quantiser_matrix[i] = s->chroma_inter_matrix[n];
++    }
++
++    return ff_v4l2_request_reset_frame(avctx, s->cur_pic.ptr->f);
++}
++
++static int v4l2_request_mpeg2_decode_slice(AVCodecContext *avctx, const uint8_t *buffer, uint32_t size)
++{
++    const MpegEncContext *s = avctx->priv_data;
++
++    return ff_v4l2_request_append_output_buffer(avctx, s->cur_pic.ptr->f, buffer, size);
++}
++
++static int v4l2_request_mpeg2_end_frame(AVCodecContext *avctx)
++{
++    const MpegEncContext *s = avctx->priv_data;
++    V4L2RequestControlsMPEG2 *controls = s->cur_pic.ptr->hwaccel_picture_private;
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_MPEG2_SEQUENCE,
++            .ptr = &controls->sequence,
++            .size = sizeof(controls->sequence),
++        },
++        {
++            .id = V4L2_CID_STATELESS_MPEG2_PICTURE,
++            .ptr = &controls->picture,
++            .size = sizeof(controls->picture),
++        },
++        {
++            .id = V4L2_CID_STATELESS_MPEG2_QUANTISATION,
++            .ptr = &controls->quantisation,
++            .size = sizeof(controls->quantisation),
++        },
++    };
++
++    return ff_v4l2_request_decode_frame(avctx, s->cur_pic.ptr->f, control, FF_ARRAY_ELEMS(control));
++}
++
++static int v4l2_request_mpeg2_init(AVCodecContext *avctx)
++{
++    return ff_v4l2_request_init(avctx, V4L2_PIX_FMT_MPEG2_SLICE, 1024 * 1024, NULL, 0);
++}
++
++const FFHWAccel ff_mpeg2_v4l2request_hwaccel = {
++    .p.name           = "mpeg2_v4l2request",
++    .p.type           = AVMEDIA_TYPE_VIDEO,
++    .p.id             = AV_CODEC_ID_MPEG2VIDEO,
++    .p.pix_fmt        = AV_PIX_FMT_DRM_PRIME,
++    .start_frame    = v4l2_request_mpeg2_start_frame,
++    .decode_slice   = v4l2_request_mpeg2_decode_slice,
++    .end_frame      = v4l2_request_mpeg2_end_frame,
++    .frame_priv_data_size = sizeof(V4L2RequestControlsMPEG2),
++    .init           = v4l2_request_mpeg2_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestContext),
++    .frame_params   = ff_v4l2_request_frame_params,
++    .caps_internal  = HWACCEL_CAP_ASYNC_SAFE,
++};
+diff --git a/libavcodec/v4l2_request_vp8.c b/libavcodec/v4l2_request_vp8.c
+new file mode 100644
+index 0000000..3159ab2
+--- /dev/null
++++ b/libavcodec/v4l2_request_vp8.c
+@@ -0,0 +1,181 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "hwconfig.h"
++#include "v4l2_request.h"
++#include "vp8.h"
++
++typedef struct V4L2RequestControlsVP8 {
++    struct v4l2_ctrl_vp8_frame ctrl;
++} V4L2RequestControlsVP8;
++
++static int v4l2_request_vp8_start_frame(AVCodecContext          *avctx,
++                                        av_unused const AVBufferRef *buf_ref,
++                                        av_unused const uint8_t *buffer,
++                                        av_unused uint32_t       size)
++{
++    const VP8Context *s = avctx->priv_data;
++    V4L2RequestControlsVP8 *controls = s->framep[VP8_FRAME_CURRENT]->hwaccel_picture_private;
++
++    memset(&controls->ctrl, 0, sizeof(controls->ctrl));
++    return ff_v4l2_request_reset_frame(avctx, s->framep[VP8_FRAME_CURRENT]->tf.f);
++}
++
++static int v4l2_request_vp8_end_frame(AVCodecContext *avctx)
++{
++    const VP8Context *s = avctx->priv_data;
++    V4L2RequestControlsVP8 *controls = s->framep[VP8_FRAME_CURRENT]->hwaccel_picture_private;
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_VP8_FRAME,
++            .ptr = &controls->ctrl,
++            .size = sizeof(controls->ctrl),
++        },
++    };
++
++    return ff_v4l2_request_decode_frame(avctx, s->framep[VP8_FRAME_CURRENT]->tf.f,
++                                        control, FF_ARRAY_ELEMS(control));
++}
++
++static int v4l2_request_vp8_decode_slice(AVCodecContext *avctx,
++                                         const uint8_t *buffer,
++                                         uint32_t size)
++{
++    const VP8Context *s = avctx->priv_data;
++    V4L2RequestControlsVP8 *controls = s->framep[VP8_FRAME_CURRENT]->hwaccel_picture_private;
++    struct v4l2_ctrl_vp8_frame *frame = &controls->ctrl;
++    const uint8_t *data = buffer + 3 + 7 * s->keyframe;
++    unsigned int i, j, k;
++
++    frame->version = s->profile & 0x3;
++    frame->width = avctx->width;
++    frame->height = avctx->height;
++    /* FIXME: set ->xx_scale */
++    frame->prob_skip_false = s->prob->mbskip;
++    frame->prob_intra = s->prob->intra;
++    frame->prob_gf = s->prob->golden;
++    frame->prob_last = s->prob->last;
++    frame->first_part_size = s->header_partition_size;
++    frame->first_part_header_bits = (8 * (s->coder_state_at_header_end.input - data) -
++                                    s->coder_state_at_header_end.bit_count - 8);
++    frame->num_dct_parts = s->num_coeff_partitions;
++    for (i = 0; i < 8; i++)
++        frame->dct_part_sizes[i] = s->coeff_partition_size[i];
++
++    frame->coder_state.range = s->coder_state_at_header_end.range;
++    frame->coder_state.value = s->coder_state_at_header_end.value;
++    frame->coder_state.bit_count = s->coder_state_at_header_end.bit_count;
++    if (s->framep[VP8_FRAME_PREVIOUS])
++        frame->last_frame_ts = ff_v4l2_request_get_capture_timestamp(s->framep[VP8_FRAME_PREVIOUS]->tf.f);
++    if (s->framep[VP8_FRAME_GOLDEN])
++        frame->golden_frame_ts = ff_v4l2_request_get_capture_timestamp(s->framep[VP8_FRAME_GOLDEN]->tf.f);
++    if (s->framep[VP8_FRAME_ALTREF])
++        frame->alt_frame_ts = ff_v4l2_request_get_capture_timestamp(s->framep[VP8_FRAME_ALTREF]->tf.f);
++    frame->flags |= s->invisible ? 0 : V4L2_VP8_FRAME_FLAG_SHOW_FRAME;
++    frame->flags |= s->mbskip_enabled ? V4L2_VP8_FRAME_FLAG_MB_NO_SKIP_COEFF : 0;
++    frame->flags |= (s->profile & 0x4) ? V4L2_VP8_FRAME_FLAG_EXPERIMENTAL : 0;
++    frame->flags |= s->keyframe ? V4L2_VP8_FRAME_FLAG_KEY_FRAME : 0;
++    frame->flags |= s->sign_bias[VP8_FRAME_GOLDEN] ? V4L2_VP8_FRAME_FLAG_SIGN_BIAS_GOLDEN : 0;
++    frame->flags |= s->sign_bias[VP8_FRAME_ALTREF] ? V4L2_VP8_FRAME_FLAG_SIGN_BIAS_ALT : 0;
++    frame->segment.flags |= s->segmentation.enabled ? V4L2_VP8_SEGMENT_FLAG_ENABLED : 0;
++    frame->segment.flags |= s->segmentation.update_map ? V4L2_VP8_SEGMENT_FLAG_UPDATE_MAP : 0;
++    frame->segment.flags |= s->segmentation.update_feature_data ? V4L2_VP8_SEGMENT_FLAG_UPDATE_FEATURE_DATA : 0;
++    frame->segment.flags |= s->segmentation.absolute_vals ? 0 : V4L2_VP8_SEGMENT_FLAG_DELTA_VALUE_MODE;
++    for (i = 0; i < 4; i++) {
++        frame->segment.quant_update[i] = s->segmentation.base_quant[i];
++        frame->segment.lf_update[i] = s->segmentation.filter_level[i];
++    }
++
++    for (i = 0; i < 3; i++)
++        frame->segment.segment_probs[i] = s->prob->segmentid[i];
++
++    frame->lf.level = s->filter.level;
++    frame->lf.sharpness_level = s->filter.sharpness;
++    frame->lf.flags |= s->lf_delta.enabled ? V4L2_VP8_LF_ADJ_ENABLE : 0;
++    frame->lf.flags |= s->lf_delta.update ? V4L2_VP8_LF_DELTA_UPDATE : 0;
++    frame->lf.flags |= s->filter.simple ? V4L2_VP8_LF_FILTER_TYPE_SIMPLE : 0;
++    for (i = 0; i < 4; i++) {
++        frame->lf.ref_frm_delta[i] = s->lf_delta.ref[i];
++        frame->lf.mb_mode_delta[i] = s->lf_delta.mode[i + MODE_I4x4];
++    }
++
++    // Probabilites
++    if (s->keyframe) {
++        static const uint8_t keyframe_y_mode_probs[4] = {
++            145, 156, 163, 128
++        };
++        static const uint8_t keyframe_uv_mode_probs[3] = {
++            142, 114, 183
++        };
++
++        memcpy(frame->entropy.y_mode_probs, keyframe_y_mode_probs,  4);
++        memcpy(frame->entropy.uv_mode_probs, keyframe_uv_mode_probs, 3);
++    } else {
++        for (i = 0; i < 4; i++)
++            frame->entropy.y_mode_probs[i] = s->prob->pred16x16[i];
++        for (i = 0; i < 3; i++)
++            frame->entropy.uv_mode_probs[i] = s->prob->pred8x8c[i];
++    }
++    for (i = 0; i < 2; i++)
++        for (j = 0; j < 19; j++)
++            frame->entropy.mv_probs[i][j] = s->prob->mvc[i][j];
++
++    for (i = 0; i < 4; i++) {
++        for (j = 0; j < 8; j++) {
++            static const int coeff_bands_inverse[8] = {
++                0, 1, 2, 3, 5, 6, 4, 15
++            };
++            int coeff_pos = coeff_bands_inverse[j];
++
++            for (k = 0; k < 3; k++) {
++                memcpy(frame->entropy.coeff_probs[i][j][k],
++                       s->prob->token[i][coeff_pos][k], 11);
++            }
++        }
++    }
++
++    frame->quant.y_ac_qi = s->quant.yac_qi;
++    frame->quant.y_dc_delta = s->quant.ydc_delta;
++    frame->quant.y2_dc_delta = s->quant.y2dc_delta;
++    frame->quant.y2_ac_delta = s->quant.y2ac_delta;
++    frame->quant.uv_dc_delta = s->quant.uvdc_delta;
++    frame->quant.uv_ac_delta = s->quant.uvac_delta;
++
++    return ff_v4l2_request_append_output_buffer(avctx, s->framep[VP8_FRAME_CURRENT]->tf.f, buffer, size);
++}
++
++static int v4l2_request_vp8_init(AVCodecContext *avctx)
++{
++    return ff_v4l2_request_init(avctx, V4L2_PIX_FMT_VP8_FRAME, 2 * 1024 * 1024, NULL, 0);
++}
++
++const FFHWAccel ff_vp8_v4l2request_hwaccel = {
++    .p.name           = "vp8_v4l2request",
++    .p.type           = AVMEDIA_TYPE_VIDEO,
++    .p.id             = AV_CODEC_ID_VP8,
++    .p.pix_fmt        = AV_PIX_FMT_DRM_PRIME,
++    .start_frame    = v4l2_request_vp8_start_frame,
++    .decode_slice   = v4l2_request_vp8_decode_slice,
++    .end_frame      = v4l2_request_vp8_end_frame,
++    .frame_priv_data_size = sizeof(V4L2RequestControlsVP8),
++    .init           = v4l2_request_vp8_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestContext),
++    .frame_params   = ff_v4l2_request_frame_params,
++    .caps_internal  = HWACCEL_CAP_ASYNC_SAFE,
++};
+diff --git a/libavcodec/v4l2_request_vp9.c b/libavcodec/v4l2_request_vp9.c
+new file mode 100644
+index 0000000..41eb9ed
+--- /dev/null
++++ b/libavcodec/v4l2_request_vp9.c
+@@ -0,0 +1,296 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#include "hwconfig.h"
++#include "v4l2_request.h"
++#include "progressframe.h"
++#include "vp9dec.h"
++
++typedef struct V4L2RequestControlsVP9 {
++    struct v4l2_ctrl_vp9_frame decode_params;
++    struct v4l2_ctrl_vp9_compressed_hdr chp;
++} V4L2RequestControlsVP9;
++
++static void v4l2_request_vp9_set_frame_ctx(AVCodecContext *avctx)
++{
++    VP9Context *s = avctx->priv_data;
++    const VP9Frame *f = &s->s.frames[CUR_FRAME];
++    V4L2RequestControlsVP9 *controls = f->hwaccel_picture_private;
++    struct v4l2_ctrl_vp9_compressed_hdr *chp = &controls->chp;
++
++    memset(chp, 0, sizeof(&chp));
++
++    chp->tx_mode = s->s.h.txfmmode;
++    memcpy(chp->tx8, s->prob_raw.p.tx8p, sizeof(s->prob_raw.p.tx8p));
++    memcpy(chp->tx16, s->prob_raw.p.tx16p, sizeof(s->prob_raw.p.tx16p));
++    memcpy(chp->tx32, s->prob_raw.p.tx32p, sizeof(s->prob_raw.p.tx32p));
++    for (unsigned i = 0; i < 4; i++) {
++        for (unsigned j = 0; j < 2; j++) {
++            for (unsigned k = 0; k < 2; k++) {
++                for (unsigned l = 0; l < 6; l++) {
++                    for (unsigned m = 0; m < 6; m++) {
++                        memcpy(chp->coef[i][j][k][l][m], s->prob_raw.coef[i][j][k][l][m], sizeof(chp->coef[0][0][0][0][0]));
++                    }
++                }
++            }
++        }
++    }
++    memcpy(chp->skip, s->prob_raw.p.skip, sizeof(s->prob_raw.p.skip));
++    memcpy(chp->inter_mode, s->prob_raw.p.mv_mode, sizeof(s->prob_raw.p.mv_mode));
++    memcpy(chp->interp_filter, s->prob_raw.p.filter, sizeof(s->prob_raw.p.filter));
++    memcpy(chp->is_inter, s->prob_raw.p.intra, sizeof(s->prob_raw.p.intra));
++    memcpy(chp->comp_mode, s->prob_raw.p.comp, sizeof(s->prob_raw.p.comp));
++    memcpy(chp->single_ref, s->prob_raw.p.single_ref, sizeof(s->prob_raw.p.single_ref));
++    memcpy(chp->comp_ref, s->prob_raw.p.comp_ref, sizeof(s->prob_raw.p.comp_ref));
++    memcpy(chp->y_mode, s->prob_raw.p.y_mode, sizeof(s->prob_raw.p.y_mode));
++    for (unsigned i = 0; i < 10; i++)
++        memcpy(chp->uv_mode[i], s->prob.p.uv_mode[i], sizeof(s->prob.p.uv_mode[0]));
++    for (unsigned i = 0; i < 4; i++)
++        memcpy(chp->partition[i * 4], s->prob_raw.p.partition[i], sizeof(s->prob_raw.p.partition[0]));
++    memcpy(chp->mv.joint, s->prob_raw.p.mv_joint, sizeof(s->prob_raw.p.mv_joint));
++    for (unsigned i = 0; i < 2; i++) {
++         chp->mv.sign[i] = s->prob_raw.p.mv_comp[i].sign;
++         memcpy(chp->mv.classes[i], s->prob_raw.p.mv_comp[i].classes, sizeof(s->prob_raw.p.mv_comp[0].classes));
++         chp->mv.class0_bit[i] = s->prob_raw.p.mv_comp[i].class0;
++         memcpy(chp->mv.bits[i], s->prob_raw.p.mv_comp[i].bits, sizeof(s->prob_raw.p.mv_comp[0].bits));
++         memcpy(chp->mv.class0_fr[i], s->prob_raw.p.mv_comp[i].class0_fp, sizeof(s->prob_raw.p.mv_comp[0].class0_fp));
++         memcpy(chp->mv.fr[i], s->prob_raw.p.mv_comp[i].fp, sizeof(s->prob_raw.p.mv_comp[0].fp));
++         chp->mv.class0_hp[i] = s->prob_raw.p.mv_comp[i].class0_hp;
++         chp->mv.hp[i] = s->prob_raw.p.mv_comp[i].hp;
++    }
++}
++
++static void fill_frame(struct v4l2_ctrl_vp9_frame *dec_params, AVCodecContext *avctx)
++{
++    const VP9Context *s = avctx->priv_data;
++    const ProgressFrame *ref;
++
++    memset(dec_params, 0, sizeof(*dec_params));
++
++    if (s->s.h.keyframe)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_KEY_FRAME;
++    if (!s->s.h.invisible)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_SHOW_FRAME;
++    if (s->s.h.errorres)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_ERROR_RESILIENT;
++    if (s->s.h.intraonly)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_INTRA_ONLY;
++    if (!s->s.h.keyframe && s->s.h.highprecisionmvs)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_ALLOW_HIGH_PREC_MV;
++    if (s->s.h.refreshctx)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_REFRESH_FRAME_CTX;
++    if (s->s.h.parallelmode)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_PARALLEL_DEC_MODE;
++    if (s->ss_h)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING;
++    if (s->ss_v)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING;
++    if (avctx->color_range == AVCOL_RANGE_JPEG)
++        dec_params->flags |= V4L2_VP9_FRAME_FLAG_COLOR_RANGE_FULL_SWING;
++
++    dec_params->compressed_header_size = s->s.h.compressed_header_size;
++    dec_params->uncompressed_header_size = s->s.h.uncompressed_header_size;
++    dec_params->profile = s->s.h.profile;
++    dec_params->reset_frame_context = s->s.h.resetctx > 0 ? s->s.h.resetctx - 1 : 0;
++    dec_params->frame_context_idx = s->s.h.framectxid;
++    dec_params->bit_depth = s->s.h.bpp;
++
++    dec_params->interpolation_filter = s->s.h.filtermode ^ (s->s.h.filtermode <= 1);
++    dec_params->tile_cols_log2 = s->s.h.tiling.log2_tile_cols;
++    dec_params->tile_rows_log2 = s->s.h.tiling.log2_tile_rows;
++    dec_params->reference_mode = s->s.h.comppredmode;
++    dec_params->frame_width_minus_1 = s->w - 1;
++    dec_params->frame_height_minus_1 = s->h - 1;
++    //dec_params->render_width_minus_1 = avctx->width - 1;
++    //dec_params->render_height_minus_1 = avctx->height - 1;
++
++    ref = &s->s.refs[s->s.h.refidx[0]];
++    if (ref->f && ref->f->buf[0])
++        dec_params->last_frame_ts = ff_v4l2_request_get_capture_timestamp(ref->f);
++    ref = &s->s.refs[s->s.h.refidx[1]];
++    if (ref->f && ref->f->buf[0])
++        dec_params->golden_frame_ts = ff_v4l2_request_get_capture_timestamp(ref->f);
++    ref = &s->s.refs[s->s.h.refidx[2]];
++    if (ref->f && ref->f->buf[0])
++        dec_params->alt_frame_ts = ff_v4l2_request_get_capture_timestamp(ref->f);
++
++    if (s->s.h.signbias[0])
++        dec_params->ref_frame_sign_bias |= V4L2_VP9_SIGN_BIAS_LAST;
++    if (s->s.h.signbias[1])
++        dec_params->ref_frame_sign_bias |= V4L2_VP9_SIGN_BIAS_GOLDEN;
++    if (s->s.h.signbias[2])
++        dec_params->ref_frame_sign_bias |= V4L2_VP9_SIGN_BIAS_ALT;
++
++    if (s->s.h.lf_delta.enabled)
++        dec_params->lf.flags |= V4L2_VP9_LOOP_FILTER_FLAG_DELTA_ENABLED;
++    if (s->s.h.lf_delta.updated)
++        dec_params->lf.flags |= V4L2_VP9_LOOP_FILTER_FLAG_DELTA_UPDATE;
++
++    dec_params->lf.level = s->s.h.filter.level;
++    dec_params->lf.sharpness = s->s.h.filter.sharpness;
++    for (unsigned i = 0; i < 4; i++)
++        dec_params->lf.ref_deltas[i] = s->s.h.lf_delta.ref[i];
++    for (unsigned i = 0; i < 2; i++)
++        dec_params->lf.mode_deltas[i] = s->s.h.lf_delta.mode[i];
++
++    dec_params->quant.base_q_idx = s->s.h.yac_qi;
++    dec_params->quant.delta_q_y_dc = s->s.h.ydc_qdelta;
++    dec_params->quant.delta_q_uv_dc = s->s.h.uvdc_qdelta;
++    dec_params->quant.delta_q_uv_ac = s->s.h.uvac_qdelta;
++
++    if (s->s.h.segmentation.enabled)
++        dec_params->seg.flags |= V4L2_VP9_SEGMENTATION_FLAG_ENABLED;
++    if (s->s.h.segmentation.update_map)
++        dec_params->seg.flags |= V4L2_VP9_SEGMENTATION_FLAG_UPDATE_MAP;
++    if (s->s.h.segmentation.temporal)
++        dec_params->seg.flags |= V4L2_VP9_SEGMENTATION_FLAG_TEMPORAL_UPDATE;
++    if (s->s.h.segmentation.update_data)
++        dec_params->seg.flags |= V4L2_VP9_SEGMENTATION_FLAG_UPDATE_DATA;
++    if (s->s.h.segmentation.absolute_vals)
++        dec_params->seg.flags |= V4L2_VP9_SEGMENTATION_FLAG_ABS_OR_DELTA_UPDATE;
++
++    for (unsigned i = 0; i < 7; i++)
++        dec_params->seg.tree_probs[i] = s->s.h.segmentation.prob[i];
++
++    if (s->s.h.segmentation.temporal) {
++        for (unsigned i = 0; i < 3; i++)
++            dec_params->seg.pred_probs[i] = s->s.h.segmentation.pred_prob[i];
++    } else {
++        memset(dec_params->seg.pred_probs, 255, sizeof(dec_params->seg.pred_probs));
++    }
++
++    for (unsigned i = 0; i < 8; i++) {
++        if (s->s.h.segmentation.feat[i].q_enabled) {
++            dec_params->seg.feature_enabled[i] |= 1 << V4L2_VP9_SEG_LVL_ALT_Q;
++            dec_params->seg.feature_data[i][V4L2_VP9_SEG_LVL_ALT_Q] = s->s.h.segmentation.feat[i].q_val;
++        }
++
++        if (s->s.h.segmentation.feat[i].lf_enabled) {
++            dec_params->seg.feature_enabled[i] |= 1 << V4L2_VP9_SEG_LVL_ALT_L;
++            dec_params->seg.feature_data[i][V4L2_VP9_SEG_LVL_ALT_L] = s->s.h.segmentation.feat[i].lf_val;
++        }
++
++        if (s->s.h.segmentation.feat[i].ref_enabled) {
++            dec_params->seg.feature_enabled[i] |= 1 << V4L2_VP9_SEG_LVL_REF_FRAME;
++            dec_params->seg.feature_data[i][V4L2_VP9_SEG_LVL_REF_FRAME] = s->s.h.segmentation.feat[i].ref_val;
++        }
++
++        if (s->s.h.segmentation.feat[i].skip_enabled)
++            dec_params->seg.feature_enabled[i] |= 1 << V4L2_VP9_SEG_LVL_SKIP;
++    }
++}
++
++static int v4l2_request_vp9_start_frame(AVCodecContext *avctx,
++                                        av_unused const AVBufferRef *buf_ref,
++                                        av_unused const uint8_t *buffer,
++                                        av_unused uint32_t size)
++{
++    const VP9Context *s = avctx->priv_data;
++    const VP9Frame *f = &s->s.frames[CUR_FRAME];
++    V4L2RequestControlsVP9 *controls = f->hwaccel_picture_private;
++
++    v4l2_request_vp9_set_frame_ctx(avctx);
++
++    fill_frame(&controls->decode_params, avctx);
++
++    return ff_v4l2_request_reset_frame(avctx, f->tf.f);
++}
++
++static int v4l2_request_vp9_decode_slice(AVCodecContext *avctx, const uint8_t *buffer, uint32_t size)
++{
++    const VP9Context *s = avctx->priv_data;
++    const VP9Frame *f = &s->s.frames[CUR_FRAME];
++
++    return ff_v4l2_request_append_output_buffer(avctx, f->tf.f, buffer, size);
++}
++
++static int v4l2_request_vp9_end_frame(AVCodecContext *avctx)
++{
++    const VP9Context *s = avctx->priv_data;
++    const VP9Frame *f = &s->s.frames[CUR_FRAME];
++    V4L2RequestControlsVP9 *controls = f->hwaccel_picture_private;
++    int ret;
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_VP9_FRAME,
++            .ptr = &controls->decode_params,
++            .size = sizeof(controls->decode_params),
++        },
++        {
++            .id = V4L2_CID_STATELESS_VP9_COMPRESSED_HDR,
++            .ptr = &controls->chp,
++            .size = sizeof(controls->chp),
++        },
++    };
++
++    ret = ff_v4l2_request_decode_frame(avctx, f->tf.f, control, FF_ARRAY_ELEMS(control));
++    if (ret)
++        return ret;
++
++    if (!s->s.h.refreshctx)
++        return 0;
++
++    return 0;
++}
++
++static int v4l2_request_vp9_init(AVCodecContext *avctx)
++{
++    /*
++     * cedrus latches bit_depth from the first VP9_FRAME control and refuses a
++     * deeper frame once the capture queue is busy (ctx->bit_depth <
++     * dec->bit_depth -> EINVAL). No frame header has been parsed yet, so
++     * probe with a neutral 10-bit/4:2:0 baseline: it is valid for the H616
++     * (H265_10_DEC capability) and leaves room for both 8 and 10-bit VP9
++     * streams. The per-frame controls still carry the real parameters.
++     */
++    struct v4l2_ctrl_vp9_frame frame = {
++        .profile = 2,
++        .bit_depth = 10,
++        .flags = V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++                 V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING,
++        .frame_width_minus_1 = (avctx->width ? avctx->width : 64) - 1,
++        .frame_height_minus_1 = (avctx->height ? avctx->height : 64) - 1,
++    };
++
++    struct v4l2_ext_control control[] = {
++        {
++            .id = V4L2_CID_STATELESS_VP9_FRAME,
++            .ptr = &frame,
++            .size = sizeof(frame),
++        },
++    };
++
++    return ff_v4l2_request_init(avctx, V4L2_PIX_FMT_VP9_FRAME, 3 * 1024 * 1024, control, FF_ARRAY_ELEMS(control));
++}
++
++const FFHWAccel ff_vp9_v4l2request_hwaccel = {
++    .p.name           = "vp9_v4l2request",
++    .p.type           = AVMEDIA_TYPE_VIDEO,
++    .p.id             = AV_CODEC_ID_VP9,
++    .p.pix_fmt        = AV_PIX_FMT_DRM_PRIME,
++    .start_frame    = v4l2_request_vp9_start_frame,
++    .decode_slice   = v4l2_request_vp9_decode_slice,
++    .end_frame      = v4l2_request_vp9_end_frame,
++    .frame_priv_data_size = sizeof(V4L2RequestControlsVP9),
++    .init           = v4l2_request_vp9_init,
++    .uninit         = ff_v4l2_request_uninit,
++    .priv_data_size = sizeof(V4L2RequestContext),
++    .frame_params   = ff_v4l2_request_frame_params,
++    .caps_internal  = HWACCEL_CAP_ASYNC_SAFE,
++};
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
+index 970cdac..5cb328d 100644
+--- a/libavcodec/vp8.c
++++ b/libavcodec/vp8.c
+@@ -185,6 +185,9 @@ static enum AVPixelFormat get_pixel_format(VP8Context *s)
+ #endif
+ #if CONFIG_VP8_NVDEC_HWACCEL
+         AV_PIX_FMT_CUDA,
++#endif
++#if CONFIG_VP8_V4L2REQUEST_HWACCEL
++        AV_PIX_FMT_DRM_PRIME,
+ #endif
+         AV_PIX_FMT_YUV420P,
+         AV_PIX_FMT_NONE,
+@@ -2976,6 +2979,9 @@ const FFCodec ff_vp8_decoder = {
+ #endif
+ #if CONFIG_VP8_NVDEC_HWACCEL
+                                HWACCEL_NVDEC(vp8),
++#endif
++#if CONFIG_VP8_V4L2REQUEST_HWACCEL
++                               HWACCEL_V4L2REQUEST(vp8),
+ #endif
+                                NULL
+                            },
+diff --git a/libavcodec/vp9.c b/libavcodec/vp9.c
+index 50a4984..df22968 100644
+--- a/libavcodec/vp9.c
++++ b/libavcodec/vp9.c
+@@ -168,6 +168,7 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+                      CONFIG_VP9_D3D11VA_HWACCEL * 2 + \
+                      CONFIG_VP9_D3D12VA_HWACCEL + \
+                      CONFIG_VP9_NVDEC_HWACCEL + \
++                     CONFIG_VP9_V4L2REQUEST_HWACCEL + \
+                      CONFIG_VP9_VAAPI_HWACCEL + \
+                      CONFIG_VP9_VDPAU_HWACCEL + \
+                      CONFIG_VP9_VIDEOTOOLBOX_HWACCEL + \
+@@ -202,6 +203,9 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+ #if CONFIG_VP9_NVDEC_HWACCEL
+             *fmtp++ = AV_PIX_FMT_CUDA;
+ #endif
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++            *fmtp++ = AV_PIX_FMT_DRM_PRIME;
++#endif
+ #if CONFIG_VP9_VAAPI_HWACCEL
+             *fmtp++ = AV_PIX_FMT_VAAPI;
+ #endif
+@@ -219,6 +223,9 @@ static int update_size(AVCodecContext *avctx, int w, int h)
+ #if CONFIG_VP9_NVDEC_HWACCEL
+             *fmtp++ = AV_PIX_FMT_CUDA;
+ #endif
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++            *fmtp++ = AV_PIX_FMT_DRM_PRIME;
++#endif
+ #if CONFIG_VP9_VAAPI_HWACCEL
+             *fmtp++ = AV_PIX_FMT_VAAPI;
+ #endif
+@@ -398,7 +405,7 @@ static av_always_inline int inv_recenter_nonneg(int v, int m)
+ }
+ 
+ // differential forward probability updates
+-static int update_prob(VPXRangeCoder *c, int p)
++static int read_prob_delta(VPXRangeCoder *c)
+ {
+     static const uint8_t inv_map_table[255] = {
+           7,  20,  33,  46,  59,  72,  85,  98, 111, 124, 137, 150, 163, 176,
+@@ -452,8 +459,13 @@ static int update_prob(VPXRangeCoder *c, int p)
+         av_assert2(d < FF_ARRAY_ELEMS(inv_map_table));
+     }
+ 
+-    return p <= 128 ? 1 + inv_recenter_nonneg(inv_map_table[d], p - 1) :
+-                    255 - inv_recenter_nonneg(inv_map_table[d], 255 - p);
++    return inv_map_table[d];
++}
++
++static int update_prob(int p, int d)
++{
++    return p <= 128 ? 1 + inv_recenter_nonneg(d, p - 1) :
++                    255 - inv_recenter_nonneg(d, 255 - p);
+ }
+ 
+ static int read_colorspace_details(AVCodecContext *avctx)
+@@ -719,7 +731,8 @@ static int decode_frame_header(AVCodecContext *avctx,
+                                          get_bits(&s->gb, 8) : 255;
+         }
+ 
+-        if (get_bits1(&s->gb)) {
++        s->s.h.segmentation.update_data = get_bits1(&s->gb);
++        if (s->s.h.segmentation.update_data) {
+             s->s.h.segmentation.absolute_vals = get_bits1(&s->gb);
+             for (i = 0; i < 8; i++) {
+                 if ((s->s.h.segmentation.feat[i].q_enabled = get_bits1(&s->gb)))
+@@ -925,6 +938,8 @@ static int decode_frame_header(AVCodecContext *avctx,
+      * as explicit copies if the fw update is missing (and skip the copy upon
+      * fw update)? */
+     s->prob.p = s->prob_ctx[c].p;
++    memset(&s->prob_raw.p, 0, sizeof(s->prob_raw.p));
++    memset(&s->prob_raw.coef, 0, sizeof(s->prob_raw.coef));
+ 
+     // txfm updates
+     if (s->s.h.lossless) {
+@@ -936,18 +951,25 @@ static int decode_frame_header(AVCodecContext *avctx,
+ 
+         if (s->s.h.txfmmode == TX_SWITCHABLE) {
+             for (i = 0; i < 2; i++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.tx8p[i] = update_prob(&s->c, s->prob.p.tx8p[i]);
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.tx8p[i] = read_prob_delta(&s->c);
++                    s->prob.p.tx8p[i] = update_prob(s->prob.p.tx8p[i],
++                                                    s->prob_raw.p.tx8p[i]);
++                }
+             for (i = 0; i < 2; i++)
+                 for (j = 0; j < 2; j++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                        s->prob.p.tx16p[i][j] =
+-                            update_prob(&s->c, s->prob.p.tx16p[i][j]);
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.tx16p[i][j] = read_prob_delta(&s->c);
++                        s->prob.p.tx16p[i][j] = update_prob(s->prob.p.tx16p[i][j],
++                                                            s->prob_raw.p.tx16p[i][j]);
++                    }
+             for (i = 0; i < 2; i++)
+                 for (j = 0; j < 3; j++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                        s->prob.p.tx32p[i][j] =
+-                            update_prob(&s->c, s->prob.p.tx32p[i][j]);
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.tx32p[i][j] = read_prob_delta(&s->c);
++                        s->prob.p.tx32p[i][j] = update_prob(s->prob.p.tx32p[i][j],
++                                                            s->prob_raw.p.tx32p[i][j]);
++                    }
+         }
+     }
+ 
+@@ -959,15 +981,18 @@ static int decode_frame_header(AVCodecContext *avctx,
+                 for (k = 0; k < 2; k++)
+                     for (l = 0; l < 6; l++)
+                         for (m = 0; m < 6; m++) {
++                            uint8_t *pd = s->prob_raw.coef[i][j][k][l][m];
+                             uint8_t *p = s->prob.coef[i][j][k][l][m];
+                             uint8_t *r = ref[j][k][l][m];
+                             if (m >= 3 && l == 0) // dc only has 3 pt
+                                 break;
+                             for (n = 0; n < 3; n++) {
+-                                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                                    p[n] = update_prob(&s->c, r[n]);
+-                                else
++                                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                                    pd[n] = read_prob_delta(&s->c);
++                                    p[n] = update_prob(r[n], pd[n]);
++                                } else {
+                                     p[n] = r[n];
++                                }
+                             }
+                             memcpy(&p[3], ff_vp9_model_pareto8[p[2]], 8);
+                         }
+@@ -990,25 +1015,37 @@ static int decode_frame_header(AVCodecContext *avctx,
+ 
+     // mode updates
+     for (i = 0; i < 3; i++)
+-        if (vpx_rac_get_prob_branchy(&s->c, 252))
+-            s->prob.p.skip[i] = update_prob(&s->c, s->prob.p.skip[i]);
++        if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++            s->prob_raw.p.skip[i] = read_prob_delta(&s->c);
++            s->prob.p.skip[i] = update_prob(s->prob.p.skip[i],
++                                            s->prob_raw.p.skip[i]);
++        }
+     if (!s->s.h.keyframe && !s->s.h.intraonly) {
+         for (i = 0; i < 7; i++)
+             for (j = 0; j < 3; j++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_mode[i][j] = read_prob_delta(&s->c);
+                     s->prob.p.mv_mode[i][j] =
+-                        update_prob(&s->c, s->prob.p.mv_mode[i][j]);
++                        update_prob(s->prob.p.mv_mode[i][j],
++                                    s->prob_raw.p.mv_mode[i][j]);
++                }
+ 
+         if (s->s.h.filtermode == FILTER_SWITCHABLE)
+             for (i = 0; i < 4; i++)
+                 for (j = 0; j < 2; j++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.filter[i][j] = read_prob_delta(&s->c);
+                         s->prob.p.filter[i][j] =
+-                            update_prob(&s->c, s->prob.p.filter[i][j]);
++                            update_prob(s->prob.p.filter[i][j],
++                                        s->prob_raw.p.filter[i][j]);
++                    }
+ 
+         for (i = 0; i < 4; i++)
+-            if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                s->prob.p.intra[i] = update_prob(&s->c, s->prob.p.intra[i]);
++            if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                s->prob_raw.p.intra[i] = read_prob_delta(&s->c);
++                s->prob.p.intra[i] = update_prob(s->prob.p.intra[i],
++                                                 s->prob_raw.p.intra[i]);
++            }
+ 
+         if (s->s.h.allowcompinter) {
+             s->s.h.comppredmode = vp89_rac_get(&s->c);
+@@ -1016,92 +1053,134 @@ static int decode_frame_header(AVCodecContext *avctx,
+                 s->s.h.comppredmode += vp89_rac_get(&s->c);
+             if (s->s.h.comppredmode == PRED_SWITCHABLE)
+                 for (i = 0; i < 5; i++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.comp[i] = read_prob_delta(&s->c);
+                         s->prob.p.comp[i] =
+-                            update_prob(&s->c, s->prob.p.comp[i]);
++                            update_prob(s->prob.p.comp[i], s->prob_raw.p.comp[i]);
++                    }
+         } else {
+             s->s.h.comppredmode = PRED_SINGLEREF;
+         }
+ 
+         if (s->s.h.comppredmode != PRED_COMPREF) {
+             for (i = 0; i < 5; i++) {
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.single_ref[i][0] = read_prob_delta(&s->c);
+                     s->prob.p.single_ref[i][0] =
+-                        update_prob(&s->c, s->prob.p.single_ref[i][0]);
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
++                        update_prob(s->prob.p.single_ref[i][0],
++                                    s->prob_raw.p.single_ref[i][0]);
++                }
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.single_ref[i][1] = read_prob_delta(&s->c);
+                     s->prob.p.single_ref[i][1] =
+-                        update_prob(&s->c, s->prob.p.single_ref[i][1]);
++                        update_prob(s->prob.p.single_ref[i][1],
++                                    s->prob_raw.p.single_ref[i][1]);
++                }
+             }
+         }
+ 
+         if (s->s.h.comppredmode != PRED_SINGLEREF) {
+             for (i = 0; i < 5; i++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.comp_ref[i] = read_prob_delta(&s->c);
+                     s->prob.p.comp_ref[i] =
+-                        update_prob(&s->c, s->prob.p.comp_ref[i]);
++                        update_prob(s->prob.p.comp_ref[i],
++                                    s->prob_raw.p.comp_ref[i]);
++                }
+         }
+ 
+         for (i = 0; i < 4; i++)
+             for (j = 0; j < 9; j++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.y_mode[i][j] = read_prob_delta(&s->c);
+                     s->prob.p.y_mode[i][j] =
+-                        update_prob(&s->c, s->prob.p.y_mode[i][j]);
++                        update_prob(s->prob.p.y_mode[i][j],
++                                    s->prob_raw.p.y_mode[i][j]);
++                }
+ 
+         for (i = 0; i < 4; i++)
+             for (j = 0; j < 4; j++)
+                 for (k = 0; k < 3; k++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.partition[i][j][k] = read_prob_delta(&s->c);
+                         s->prob.p.partition[3 - i][j][k] =
+-                            update_prob(&s->c,
+-                                        s->prob.p.partition[3 - i][j][k]);
++                            update_prob(s->prob.p.partition[3 - i][j][k],
++                                        s->prob_raw.p.partition[i][j][k]);
++                    }
+ 
+         // mv fields don't use the update_prob subexp model for some reason
+         for (i = 0; i < 3; i++)
+-            if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                s->prob.p.mv_joint[i] = (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++            if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                s->prob_raw.p.mv_joint[i] = (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                s->prob.p.mv_joint[i] = s->prob_raw.p.mv_joint[i];
++            }
+ 
+         for (i = 0; i < 2; i++) {
+-            if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                s->prob.p.mv_comp[i].sign =
++            if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                s->prob_raw.p.mv_comp[i].sign =
+                     (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                s->prob.p.mv_comp[i].sign =
++                    s->prob_raw.p.mv_comp[i].sign;
++            }
+ 
+             for (j = 0; j < 10; j++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.mv_comp[i].classes[j] =
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_comp[i].classes[j] =
+                         (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                    s->prob.p.mv_comp[i].classes[j] =
++                        s->prob_raw.p.mv_comp[i].classes[j];
++                }
+ 
+-            if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                s->prob.p.mv_comp[i].class0 =
++            if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                s->prob_raw.p.mv_comp[i].class0 =
+                     (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                s->prob.p.mv_comp[i].class0 =
++                    s->prob_raw.p.mv_comp[i].class0;
++            }
+ 
+             for (j = 0; j < 10; j++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.mv_comp[i].bits[j] =
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_comp[i].bits[j] =
+                         (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                    s->prob.p.mv_comp[i].bits[j] =
++                        s->prob_raw.p.mv_comp[i].bits[j];
++                }
+         }
+ 
+         for (i = 0; i < 2; i++) {
+             for (j = 0; j < 2; j++)
+                 for (k = 0; k < 3; k++)
+-                    if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                        s->prob.p.mv_comp[i].class0_fp[j][k] =
++                    if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                        s->prob_raw.p.mv_comp[i].class0_fp[j][k] =
+                             (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                        s->prob.p.mv_comp[i].class0_fp[j][k] =
++                            s->prob_raw.p.mv_comp[i].class0_fp[j][k];
++                    }
+ 
+             for (j = 0; j < 3; j++)
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.mv_comp[i].fp[j] =
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_comp[i].fp[j] =
+                         (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                    s->prob.p.mv_comp[i].fp[j] =
++                        s->prob_raw.p.mv_comp[i].fp[j];
++                }
+         }
+ 
+         if (s->s.h.highprecisionmvs) {
+             for (i = 0; i < 2; i++) {
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.mv_comp[i].class0_hp =
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_comp[i].class0_hp =
+                         (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                    s->prob.p.mv_comp[i].class0_hp =
++                        s->prob_raw.p.mv_comp[i].class0_hp;
++                }
+ 
+-                if (vpx_rac_get_prob_branchy(&s->c, 252))
+-                    s->prob.p.mv_comp[i].hp =
++                if (vpx_rac_get_prob_branchy(&s->c, 252)) {
++                    s->prob_raw.p.mv_comp[i].hp =
+                         (vp89_rac_get_uint(&s->c, 7) << 1) | 1;
++                    s->prob.p.mv_comp[i].hp =
++                        s->prob_raw.p.mv_comp[i].hp;
++                }
+             }
+         }
+     }
+@@ -1954,6 +2033,9 @@ const FFCodec ff_vp9_decoder = {
+ #if CONFIG_VP9_VDPAU_HWACCEL
+                                HWACCEL_VDPAU(vp9),
+ #endif
++#if CONFIG_VP9_V4L2REQUEST_HWACCEL
++                               HWACCEL_V4L2REQUEST(vp9),
++#endif
+ #if CONFIG_VP9_VIDEOTOOLBOX_HWACCEL
+                                HWACCEL_VIDEOTOOLBOX(vp9),
+ #endif
+diff --git a/libavcodec/vp9dec.h b/libavcodec/vp9dec.h
+index c3ad2bb..579c10d 100644
+--- a/libavcodec/vp9dec.h
++++ b/libavcodec/vp9dec.h
+@@ -140,6 +140,10 @@ typedef struct VP9Context {
+         ProbContext p;
+         uint8_t coef[4][2][2][6][6][11];
+     } prob;
++    struct {
++        ProbContext p;
++        uint8_t coef[4][2][2][6][6][11];
++    } prob_raw;
+ 
+     // contextual (above) cache
+     uint8_t *above_partition_ctx;
+diff --git a/libavcodec/vp9shared.h b/libavcodec/vp9shared.h
+index 098372f..9421bc1 100644
+--- a/libavcodec/vp9shared.h
++++ b/libavcodec/vp9shared.h
+@@ -140,6 +140,7 @@ typedef struct VP9BitstreamHeader {
+         uint8_t temporal;
+         uint8_t absolute_vals;
+         uint8_t update_map;
++        uint8_t update_data;
+         uint8_t prob[7];
+         uint8_t pred_prob[3];
+         struct {
+diff --git a/libavutil/buffer.c b/libavutil/buffer.c
+index a8101d8..66e4908 100644
+--- a/libavutil/buffer.c
++++ b/libavutil/buffer.c
+@@ -325,6 +325,19 @@ static void buffer_pool_free(AVBufferPool *pool)
+     av_freep(&pool);
+ }
+ 
++void av_buffer_pool_flush(AVBufferPool *pool)
++{
++    ff_mutex_lock(&pool->mutex);
++    while (pool->pool) {
++        BufferPoolEntry *buf = pool->pool;
++        pool->pool = buf->next;
++
++        buf->free(buf->opaque, buf->data);
++        av_freep(&buf);
++    }
++    ff_mutex_unlock(&pool->mutex);
++}
++
+ void av_buffer_pool_uninit(AVBufferPool **ppool)
+ {
+     AVBufferPool *pool;
+diff --git a/libavutil/buffer.h b/libavutil/buffer.h
+index e1ef5b7..fde9bae 100644
+--- a/libavutil/buffer.h
++++ b/libavutil/buffer.h
+@@ -284,6 +284,11 @@ AVBufferPool *av_buffer_pool_init2(size_t size, void *opaque,
+                                    AVBufferRef* (*alloc)(void *opaque, size_t size),
+                                    void (*pool_free)(void *opaque));
+ 
++/**
++ * Free all available buffers in a buffer pool.
++ */
++ void av_buffer_pool_flush(AVBufferPool *pool);
++
+ /**
+  * Mark the pool as being available for freeing. It will actually be freed only
+  * once all the allocated buffers associated with the pool are released. Thus it
+diff --git a/libavutil/hwcontext_drm.c b/libavutil/hwcontext_drm.c
+index 565c02d..db846bc 100644
+--- a/libavutil/hwcontext_drm.c
++++ b/libavutil/hwcontext_drm.c
+@@ -19,6 +19,7 @@
+ #include "config.h"
+ 
+ #include <fcntl.h>
++#include <stdio.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
+@@ -45,15 +46,53 @@ static void drm_device_free(AVHWDeviceContext *hwdev)
+ {
+     AVDRMDeviceContext *hwctx = hwdev->hwctx;
+ 
+-    close(hwctx->fd);
++    av_freep(&hwctx->afbc_mode);
++    if (hwctx->fd >= 0)
++        close(hwctx->fd);
+ }
+ 
+ static int drm_device_create(AVHWDeviceContext *hwdev, const char *device,
+                              AVDictionary *opts, int flags)
+ {
+     AVDRMDeviceContext *hwctx = hwdev->hwctx;
++    const AVDictionaryEntry *afbc_mode;
+     drmVersionPtr version;
+ 
++    hwdev->free = &drm_device_free;
++
++    /*
++     * Per-stream scanout hint, "WxH". The player sets it when the decoder
++     * output will be displayed 1:1; the V4L2 Request hwaccel then selects an
++     * AFBC capture format only if the coded size matches. Parsed here rather
++     * than through AVOptions because AVDRMDeviceContext has no AVClass of its
++     * own; the key is consumed by av_hwdevice_ctx_create(), no other
++     * hwdevice uses it.
++     */
++    afbc_mode = opts ? av_dict_get(opts, "afbc_mode", NULL, 0) : NULL;
++    if (afbc_mode && afbc_mode->value) {
++        unsigned int width = 0;
++        unsigned int height = 0;
++
++        if (sscanf(afbc_mode->value, "%ux%u", &width, &height) == 2 &&
++            width > 0 && height > 0) {
++            hwctx->afbc_mode = av_strdup(afbc_mode->value);
++            if (!hwctx->afbc_mode)
++                return AVERROR(ENOMEM);
++            av_log(hwdev, AV_LOG_DEBUG,
++                   "AFBC scanout mode %s published on this DRM device\n",
++                   afbc_mode->value);
++        } else {
++            av_log(hwdev, AV_LOG_WARNING,
++                   "Invalid afbc_mode '%s', expected WxH; AFBC stays disabled.\n",
++                   afbc_mode->value);
++        }
++    }
++
++    if (device == NULL) {
++      hwctx->fd = -1;
++      return 0;
++    }
++
+     hwctx->fd = open(device, O_RDWR);
+     if (hwctx->fd < 0)
+         return AVERROR(errno);
+diff --git a/libavutil/hwcontext_drm.h b/libavutil/hwcontext_drm.h
+index 42709f2..b690c91 100644
+--- a/libavutil/hwcontext_drm.h
++++ b/libavutil/hwcontext_drm.h
+@@ -164,6 +164,20 @@ typedef struct AVDRMDeviceContext {
+      * If no device is required, set to -1.
+      */
+     int fd;
++
++    /**
++     * AFBC scanout mode hint ("WxH"), or NULL.
++     *
++     * Set per device from the av_hwdevice_ctx_create() options
++     * ("afbc_mode=WxH"). The V4L2 Request hwaccel selects an AFBC capture
++     * format only when the coded size equals this mode: the DE33 AFBC
++     * decompressor is correct only at 1:1 with the display, once the VI
++     * scaler is engaged the chroma arrives as zero (green picture). A NULL
++     * value therefore keeps the linear P010/NV12 path.
++     *
++     * Owned by the device context, freed by the DRM hwdevice free callback.
++     */
++    char *afbc_mode;
+ } AVDRMDeviceContext;
+ 
+ #endif /* AVUTIL_HWCONTEXT_DRM_H */

@@ -1,0 +1,101 @@
+--- a/xbmc/windowing/gbm/drm/DRMAtomic.cpp
++++ b/xbmc/windowing/gbm/drm/DRMAtomic.cpp
+@@ -36,6 +36,16 @@
+   // referencing an invalid id and the kernel rejects with EINVAL.
+   CDRMPropertyBlob modeBlob;
+ 
++  /* Une fence de sortie non consommee serait ecrasee par le prochain commit :
++   * la fermer, sinon chaque image fuit un descripteur. Mesure du 2026-12-04 :
++   * 981 sync_file ouverts pour une limite de 1024, Kodi en "Too many open
++   * files" apres quelques minutes d'interface. */
++  if (m_outFenceFd >= 0)
++  {
++    close(m_outFenceFd);
++    m_outFenceFd = -1;
++  }
++
+   if (m_old_crtc != nullptr)
+   {
+     if (m_old_crtc->GetId() != m_crtc->GetId())
+@@ -108,10 +118,7 @@
+     AddProperty(outputPlane, "CRTC_H", m_mode->vdisplay);
+ 
+     if (m_inFenceFd != -1)
+-    {
+-      AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd));
+       AddProperty(outputPlane, "IN_FENCE_FD", m_inFenceFd);
+-    }
+   }
+   //! @todo Reaching out to the window manager and application player
+   //! singletons from inside the DRM layer is a layering violation. The
+@@ -130,6 +137,15 @@
+     AddProperty(m_gui_plane, "CRTC_ID", 0);
+   }
+ 
++  // Fence de sortie uniquement pour le plan video : c'est le seul consommateur.
++  // Chaque commit de l'interface en creerait une pour rien, et une fence non
++  // consommee fuit un descripteur par image (981 sync_file mesures sur H618).
++  if (videoLayer)
++  {
++    if (!AddProperty(m_crtc, "OUT_FENCE_PTR", reinterpret_cast<uint64_t>(&m_outFenceFd)))
++      CLog::Log(LOGDEBUG, "CDRMAtomic::{} - OUT_FENCE_PTR unavailable", __FUNCTION__);
++  }
++
+   if (CServiceBroker::GetLogging().CanLogComponent(LOGWINDOWING))
+     m_req->LogAtomicRequest();
+ 
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -14,6 +14,9 @@
+ #include "windowing/WinSystem.h"
+ #include "windowing/gbm/drm/DRMAtomic.h"
+ 
++#include <poll.h>
++#include <unistd.h>
++
+ #include <utility>
+ 
+ using namespace KODI::WINDOWING::GBM;
+@@ -47,6 +50,11 @@
+ 
+ void CVideoLayerBridgeDRMPRIME::Acquire(CVideoBufferDRMPRIME* buffer, uint32_t fbId)
+ {
++  // Le tampon qui n'est plus a l'ecran ne peut etre rendu au decodeur que
++  // lorsque le flip qui l'a retire a effectivement pris effet : sans cela le
++  // decodeur peut le reecrire pendant que le DE le balaie encore.
++  WaitFlipDone();
++
+   // release the buffer that is no longer presented on screen
+   Release(m_prev_buffer);
+ 
+@@ -60,6 +68,20 @@
+   m_buffer->Acquire();
+ }
+ 
++void CVideoLayerBridgeDRMPRIME::WaitFlipDone()
++{
++  int fd = m_DRM->TakeOutFenceFd();
++  if (fd < 0)
++    return;
++
++  struct pollfd pfd = {fd, POLLIN, 0};
++  int ret = poll(&pfd, 1, 100);
++  if (ret <= 0)
++    CLog::Log(LOGWARNING, "CVideoLayerBridgeDRMPRIME::{} - flip fence not signalled ({})",
++              __FUNCTION__, ret);
++  close(fd);
++}
++
+ void CVideoLayerBridgeDRMPRIME::Release(CVideoBufferDRMPRIME* buffer)
+ {
+   if (!buffer)
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.h
+@@ -45,6 +45,7 @@
+ 
+ private:
+   void Acquire(CVideoBufferDRMPRIME* buffer, uint32_t fbId);
++  void WaitFlipDone();
+   void Release(CVideoBufferDRMPRIME* buffer);
+   bool PrepareBuffer(CVideoBufferDRMPRIME* buffer);
+   //! \brief Convert the buffer's descriptor to a framebuffer; 0 on failure.

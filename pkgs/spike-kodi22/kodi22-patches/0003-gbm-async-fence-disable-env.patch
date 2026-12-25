@@ -1,0 +1,43 @@
+--- a/xbmc/windowing/gbm/WinSystemGbmEGLContext.cpp
++++ b/xbmc/windowing/gbm/WinSystemGbmEGLContext.cpp
+@@ -14,6 +14,8 @@
+ #include "cores/VideoPlayer/VideoRenderers/RenderFactory.h"
+ #include "utils/log.h"
+ 
++#include <cstdlib>
++
+ using namespace KODI::WINDOWING::GBM;
+ using namespace KODI::WINDOWING::LINUX;
+ 
+@@ -49,7 +51,15 @@
+     return false;
+   }
+ 
+-  if (CEGLUtils::HasExtension(m_eglContext.GetEGLDisplay(), "EGL_ANDROID_native_fence_sync") &&
++  // Chemin « atomic asynchrone à fences EGL » : sur sunxi/H618 avec panfrost,
++  // chaque fence qui ne peut pas être dupliquée laisse un descripteur derrière
++  // elle (986 erreurs en 40 min mesurées sur OrangePi Zero 3, puis
++  // EGL_BAD_DISPLAY). Le comportement d'amont reste le défaut ;
++  // KODI_GBM_DISABLE_ASYNC_FENCE=1 repasse aux commits bloquants.
++  const bool asyncFenceDisabled = std::getenv("KODI_GBM_DISABLE_ASYNC_FENCE") != nullptr;
++
++  if (!asyncFenceDisabled &&
++      CEGLUtils::HasExtension(m_eglContext.GetEGLDisplay(), "EGL_ANDROID_native_fence_sync") &&
+       CEGLUtils::HasExtension(m_eglContext.GetEGLDisplay(), "EGL_KHR_fence_sync"))
+   {
+     if (m_DRM->SupportsFencing())
+@@ -64,8 +74,12 @@
+   }
+   else
+   {
+-    CLog::Log(LOGWARNING, "[GBM] missing support for EGL_KHR_fence_sync and "
+-                          "EGL_ANDROID_native_fence_sync - performance may be impacted");
++    if (asyncFenceDisabled)
++      CLog::Log(LOGINFO, "[GBM] async EGL fencing disabled by KODI_GBM_DISABLE_ASYNC_FENCE - "
++                         "using blocking atomic commits");
++    else
++      CLog::Log(LOGWARNING, "[GBM] missing support for EGL_KHR_fence_sync and "
++                            "EGL_ANDROID_native_fence_sync - performance may be impacted");
+   }
+ 
+   return true;

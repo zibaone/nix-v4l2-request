@@ -1,0 +1,84 @@
+--- a/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h
+@@ -35,6 +35,10 @@
+   virtual const VideoPicture& GetPicture() const { return m_picture; }
+   virtual uint32_t GetWidth() const { return GetPicture().iWidth; }
+   virtual uint32_t GetHeight() const { return GetPicture().iHeight; }
++  virtual uint32_t GetXOffset() const { return GetPicture().m_xOffset; }
++  virtual uint32_t GetYOffset() const { return GetPicture().m_yOffset; }
++  virtual uint32_t GetRightOffset() const { return GetPicture().m_rightOffset; }
++  virtual uint32_t GetBottomOffset() const { return GetPicture().m_bottomOffset; }
+ 
+   virtual AVDRMFrameDescriptor* GetDescriptor() const = 0;
+   virtual bool IsValid() const;
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.cpp
+@@ -56,6 +56,10 @@
+ 
+   iWidth = 0;
+   iHeight = 0;
++  m_xOffset = 0;
++  m_yOffset = 0;
++  m_rightOffset = 0;
++  m_bottomOffset = 0;
+   iDisplayWidth = 0;
+   iDisplayHeight = 0;
+ }
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h
+@@ -88,6 +88,10 @@
+ 
+   unsigned int iWidth;
+   unsigned int iHeight;
++  unsigned int m_xOffset{0};
++  unsigned int m_yOffset{0};
++  unsigned int m_rightOffset{0};
++  unsigned int m_bottomOffset{0};
+   unsigned int iDisplayWidth;           //< width of the picture without black bars
+   unsigned int iDisplayHeight;          //< height of the picture without black bars
+ 
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -518,6 +518,10 @@
+ {
+   pVideoPicture->iWidth = m_pFrame->width;
+   pVideoPicture->iHeight = m_pFrame->height;
++  pVideoPicture->m_xOffset = m_pFrame->crop_left;
++  pVideoPicture->m_yOffset = m_pFrame->crop_top;
++  pVideoPicture->m_rightOffset = m_pFrame->crop_right;
++  pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;
+ 
+   double aspect_ratio = 0;
+   AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -157,9 +157,15 @@
+       flags = DRM_MODE_FB_MODIFIERS;
+ 
+     // add the video frame FB
+-    ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(), buffer->GetWidth(),
+-                                     buffer->GetHeight(), layer->format, handles, pitches, offsets,
+-                                     modifier, &fbId, flags);
++    // Le tampon decode couvre la zone codee entiere : on ajoute les quatre
++    // marges de crop a la taille visible avant de creer le framebuffer.
++    ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(),
++                                     buffer->GetWidth() + buffer->GetXOffset() +
++                                         buffer->GetRightOffset(),
++                                     buffer->GetHeight() + buffer->GetYOffset() +
++                                         buffer->GetBottomOffset(),
++                                     layer->format, handles, pitches, offsets, modifier, &fbId,
++                                     flags);
+     if (ret < 0)
+       CLog::Log(LOGERROR,
+                 "CVideoLayerBridgeDRMPRIME::{} - failed to add fb, format {:#x} modifier {:#x} "
+@@ -221,8 +227,8 @@
+ 
+   m_DRM->AddProperty(plane, "FB_ID", m_fb_id);
+   m_DRM->AddProperty(plane, "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+-  m_DRM->AddProperty(plane, "SRC_X", 0);
+-  m_DRM->AddProperty(plane, "SRC_Y", 0);
++  m_DRM->AddProperty(plane, "SRC_X", buffer->GetXOffset() << 16);
++  m_DRM->AddProperty(plane, "SRC_Y", buffer->GetYOffset() << 16);
+   m_DRM->AddProperty(plane, "SRC_W", buffer->GetWidth() << 16);
+   m_DRM->AddProperty(plane, "SRC_H", buffer->GetHeight() << 16);
+   m_DRM->AddProperty(plane, "CRTC_X", static_cast<int32_t>(destRect.x1) & ~1);

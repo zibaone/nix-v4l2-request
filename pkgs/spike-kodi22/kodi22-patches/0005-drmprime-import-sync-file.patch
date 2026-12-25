@@ -1,0 +1,106 @@
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp
+@@ -26,7 +26,12 @@
+ #include "windowing/WinSystem.h"
+ #include "windowing/linux/WinSystemEGL.h"
+ 
++#include <cerrno>
+ #include <memory>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <linux/dma-buf.h>
+ 
+ using namespace KODI::UTILS::EGL;
+ 
+@@ -319,7 +324,13 @@
+ 
+ bool CRendererDRMPRIMEGLES::NeedBuffer(int index)
+ {
+-  return !m_buffers[index].fence->IsSignaled();
++  // Le buffer est toujours rendu : CRenderManager ne le libere que si
++  // !NeedBuffer() ou si la GUI n'est pas composee par-dessus la video.
++  // L'ordre est garanti par le noyau : la fence de lecture GPU importee dans
++  // le dma-buf (voir ImportGPUFence()) est attendue par dma_resv avant toute
++  // reecriture (patch cedrus) ; la fence EGL, elle, ne se signale pas sous
++  // panfrost.
++  return false;
+ }
+ 
+ CRenderInfo CRendererDRMPRIMEGLES::GetRenderInfo()
+@@ -446,6 +457,55 @@
+   return false;
+ }
+ 
++// La texture vient d'etre deliee mais le GPU peut encore lire le dma-buf du
++// buffer video. On duplique sa fence en descripteur de fichier, puis on
++// l'importe dans chaque objet du dma-buf en lecture (DMA_BUF_SYNC_READ) :
++// la fence devient une fence de lecture du dma-buf, que dma_resv fait attendre
++// a tout ecrivain suivant — le decodeur V4L2 en premier lieu. L'import prend
++// sa propre reference sur la fence : le fd rendu par FlushFence() est une
++// copie, on referme la notre aussitot apres.
++static void ImportGPUFence(KODI::UTILS::EGL::CEGLFence& fence,
++                           CVideoBufferDRMPRIME* buffer)
++{
++#if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
++  fence.DestroyFence();
++
++  AVDRMFrameDescriptor* descriptor = buffer->GetDescriptor();
++  if (descriptor && descriptor->nb_objects > 0)
++  {
++    fence.CreateGPUFence();
++
++    const int fenceFd = static_cast<int>(fence.FlushFence());
++    if (fenceFd >= 0)
++    {
++      for (int i = 0; i < descriptor->nb_objects; i++)
++      {
++        struct dma_buf_import_sync_file importSync = {};
++        importSync.flags = DMA_BUF_SYNC_READ;
++        importSync.fd = fenceFd;
++
++        if (ioctl(descriptor->objects[i].fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &importSync) < 0)
++          CLog::LogF(LOGWARNING, "failed to import the GPU fence into dma-buf object {} (errno {})",
++                     i, errno);
++      }
++
++      close(fenceFd);
++    }
++    else
++    {
++      CLog::LogF(LOGWARNING, "no native fence fd: dma-buf ordering is not enforced");
++    }
++  }
++  else
++  {
++    fence.CreateFence();
++  }
++#else
++  fence.DestroyFence();
++  fence.CreateFence();
++#endif
++}
++
+ void CRendererDRMPRIMEGLES::Render(unsigned int flags, int index)
+ {
+   BUFFER& buf = m_buffers[index];
+@@ -553,8 +613,7 @@
+     glActiveTexture(GL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, 0);
+ 
+-    buf.fence->DestroyFence();
+-    buf.fence->CreateFence();
++    ImportGPUFence(*buf.fence, buffer);
+     return;
+   }
+ 
+@@ -565,8 +624,7 @@
+ 
+   DrawTexture(*renderSystem, texture->GetTexture(), m_rotatedDestCoords);
+ 
+-  buf.fence->DestroyFence();
+-  buf.fence->CreateFence();
++  ImportGPUFence(*buf.fence, buffer);
+ }
+ 
+ void CRendererDRMPRIMEGLES::DrawTexture(CRenderSystemGLES& renderSystem,

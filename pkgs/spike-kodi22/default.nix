@@ -1,17 +1,23 @@
-# Spike Kodi 22.0rc2-Piers — amorce de port (NON VALIDÉ, NON PROMU).
+# Spike Kodi 22.0rc2-Piers — port H618 (NON VALIDE, NON PROMU).
 #
-# Contenu volontairement minimal et vérifié par `patch -p1 --dry-run --fuzz=0`
-# sur l'arbre amont `xbmc-22.0rc2-Piers` (d686683a55d5, sha256 ci-dessous) :
-# seuls les 7 patchs qui s'appliquent sans conflit sont repris ici.
-#
-# Les autres correctifs H618 (0003 garde de fence, 0004 délai renderer,
-# 0005 fence DMA-BUF, 0007 crop AFBC, 0008 CRTC actif, 0011 fence de flip,
-# 0012 fence GUI, 0014/0015 journaux, 0001 devenu inutile, 0006 majoritairement
-# amont) sont documentés dans docs/kodi22-ffmpeg9-port-plan.md et ne sont PAS
-# forcés : ils exigent une réécriture sur l'API Kodi 22.
+# Source : xbmc-22.0rc2-Piers (d686683a55d5, sha256 verifie par fetchzip).
+# 14 patchs verifies en application cumulative `patch -p1 --fuzz=0` :
+#   - 7 rebasables tels quels : 0002, 0009, 0010, 0013, 0015, 0016, 0017 ;
+#   - 7 reecrites sur les internes Kodi 22 :
+#       0003 garde KODI_GBM_DISABLE_ASYNC_FENCE (WinSystemGbmEGLContext),
+#       0004 delai Configure 30000ms (offset +19 + CTAD unique_lock),
+#       0005 import DMA_BUF_IOCTL_IMPORT_SYNC_FILE (2 chemins de Render()),
+#       0007 crop AFBC 4 marges (fbId, SRC_X/SRC_Y),
+#       0008 FindGuiPlane sur le CRTC du connecteur (GetPossibleCrtcs 22),
+#       0011 OUT_FENCE_PTR hors m_inFenceFd, close dans DrmAtomicCommit,
+#           WaitFlipDone() dans Acquire(),
+#       0012 CEGLFence::WaitSyncFence() + fence bloquante GUI.
+# Les deux blocs de journalisation en ligne 0014/0015 sont adaptes a
+# FindVideoAndGuiPlane(). Les patchs devenus inutiles (0001 xbmc#25467,
+# 0006 xbmc#24431) ne sont pas forces.
 #
 # Ce paquet n'a PAS fait l'objet d'un build complet ni d'une validation
-# matérielle 4K30 .28. Voir le plan pour la séquence et les gates à prévoir.
+# materielle 4K30 .28. Voir docs/kodi22-ffmpeg9-rebase-notes.md.
 {
   lib,
   fetchzip,
@@ -30,11 +36,18 @@ in
 ((kodi-gbm.override { inherit ffmpeg; }).overrideAttrs (old: {
   version = "22.0rc2-Piers";
   inherit src;
-  # Source 22 : aucune des patches 21.3 de nixpkgs ne doit être conservée.
+  # Source 22 : aucune des patches 21.3 de nixpkgs ne doit etre conservee.
   patches = [
     ./patches/0002-linux-default-useprimedecoder.patch
+    ./kodi22-patches/0003-gbm-async-fence-disable-env.patch
+    ./kodi22-patches/0004-renderer-configure-timeout.patch
+    ./kodi22-patches/0005-drmprime-import-sync-file.patch
+    ./kodi22-patches/0007-drmprime-crop-offsets.patch
+    ./kodi22-patches/0008-gbm-gui-plane-active-crtc.patch
     ./patches/0009-drmprime-preferer-plan-natif.patch
     ./patches/0010-drmprime-10bits-large-vers-gles.patch
+    ./kodi22-patches/0011-drmprime-fence-de-flip.patch
+    ./kodi22-patches/0012-gbm-gui-blocking-fence.patch
     ./patches/0013-drmprime-afbc-mode-par-flux.patch
     ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ./patches/0016-pool-rendu-12.patch
@@ -42,12 +55,42 @@ in
   ];
 
   postPatch = (old.postPatch or "") + ''
-    # 0002 : defaut de videoplayer.useprimedecoder (les 7 patchs sont verifies
-    # applicables sur 22.0rc2-Piers, mais une mauvaise application resterait
-    # silencieuse pour les patches de donnees).
+    # 0002 : defaut de videoplayer.useprimedecoder.
     grep -A5 'id="videoplayer.useprimedecoder"' system/settings/linux.xml \
       | grep -q '<default>true</default>' \
       || { echo "0002 : videoplayer.useprimedecoder n'est pas à true" >&2; exit 1; }
+
+    # 0003 : garde de fuite de fences EGL (indispensable sur panfrost/H618).
+    grep -q 'std::getenv("KODI_GBM_DISABLE_ASYNC_FENCE")' \
+      xbmc/windowing/gbm/WinSystemGbmEGLContext.cpp \
+      || { echo "0003 : la garde KODI_GBM_DISABLE_ASYNC_FENCE est absente" >&2; exit 1; }
+
+    # 0004 : delai de configuration du renderer.
+    grep -q 'm_stateEvent.Wait(30000ms)' \
+      xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp \
+      || { echo "0004 : le delai Configure n'est pas a 30000ms" >&2; exit 1; }
+
+    # 0005 : import de la fence GPU dans le dma-buf, et NeedBuffer() sans pin.
+    grep -q 'DMA_BUF_IOCTL_IMPORT_SYNC_FILE' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
+      || { echo "0005 : l'import de fence est absent" >&2; exit 1; }
+    awk '/CRendererDRMPRIMEGLES::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 0 : 1 } END { exit found ? 0 : 1 }' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIMEGLES.cpp \
+      || { echo "0005 : NeedBuffer() epingle encore le buffer GLES" >&2; exit 1; }
+
+    # 0007 : crop AFBC quatre marges + SRC_X/SRC_Y.
+    for field in m_xOffset m_yOffset m_rightOffset m_bottomOffset; do
+      grep -q "$field" xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h \
+        || { echo "0007 : $field absent de VideoPicture" >&2; exit 1; }
+    done
+    grep -q 'm_DRM->AddProperty(plane, "SRC_X", buffer->GetXOffset() << 16)' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+      || { echo "0007 : SRC_X n'utilise pas le crop" >&2; exit 1; }
+
+    # 0008 : plan GUI restreint au CRTC du connecteur.
+    grep -q 'm_encoder->GetCrtcId() && crtc->GetId() != m_encoder->GetCrtcId()' \
+      xbmc/windowing/gbm/drm/DRMUtils.cpp \
+      || { echo "0008 : le filtre de CRTC actif est absent" >&2; exit 1; }
 
     # 0009 : plan natif enregistre avant l'import EGL et defaut DIRECT (0).
     sed -n '/id="videoplayer.useprimerenderer"/,/^[[:space:]]*<\/setting>/p' system/settings/linux.xml \
@@ -64,12 +107,26 @@ in
            xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
       || { echo "0010 : le 10 bits lineaire large n'est pas renvoye au GLES" >&2; exit 1; }
 
+    # 0011 : OUT_FENCE_PTR hors du bloc m_inFenceFd, fermeture et attente.
+    grep -q 'if (videoLayer)' xbmc/windowing/gbm/drm/DRMAtomic.cpp \
+      && grep -q 'close(m_outFenceFd)' xbmc/windowing/gbm/drm/DRMAtomic.cpp \
+      && grep -q 'WaitFlipDone()' \
+           xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+      || { echo "0011 : la fence de flip est incomplete" >&2; exit 1; }
+
+    # 0012 : fence GPU bloquante pour le plan GUI.
+    grep -q 'WaitSyncFence()' xbmc/utils/EGLFence.cpp \
+      && grep -q 'blockingFence->WaitSyncFence()' \
+           xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp \
+      || { echo "0012 : la fence GUI bloquante est absente" >&2; exit 1; }
+
     # 0013 : transport du mode CRTC vers le hwdevice DRM (inerte sans FFmpeg 0005).
     grep -q 'afbc_mode' xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp \
       || { echo "0013 : afbc_mode absent de DVDVideoCodecDRMPRIME.cpp" >&2; exit 1; }
 
-    # 0015 : NeedBuffer() ne doit pas epinger le buffer affiche.
-    awk '/CRendererDRMPRIME::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 1 : 0 } END { exit found ? 1 : 0 }' \
+    # 0015 : NeedBuffer() ne doit pas epinger le buffer affiche (awk retourne
+    # 0 succes quand return false; est trouve dans la fonction).
+    awk '/CRendererDRMPRIME::NeedBuffer/ { in_fn = 1 } in_fn && /return false;/ { found = 1 } in_fn && /^}/ { exit found ? 0 : 1 } END { exit found ? 0 : 1 }' \
       xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
       || { echo "0015 : NeedBuffer() epingle encore le buffer" >&2; exit 1; }
 
@@ -81,6 +138,29 @@ in
     # 0016 : pool de rendu a 12 buffers.
     grep -q '#define NUM_BUFFERS 12' xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h \
       || { echo "0016 : NUM_BUFFERS n'est pas a 12" >&2; exit 1; }
+
+    # 0014 : journal AddFB2 (fourcc, taille, plans, modificateur, crop 4 marges).
+    substituteInPlace \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+      --replace-fail '  // add the video frame FB' \
+      $'  CLog::Log(LOGINFO, "CVideoLayerBridgeDRMPRIME::Map fourcc=0x{:x} {}x{} planes={} modifier=0x{:x} flags=0x{:x} crop={}+{}+{}+{}", layer->format, buffer->GetWidth(), buffer->GetHeight(), layer->nb_planes, modifier[0], flags, buffer->GetXOffset(), buffer->GetYOffset(), buffer->GetRightOffset(), buffer->GetBottomOffset());\n  // add the video frame FB'
+    grep -q 'VideoLayerBridgeDRMPRIME::Map fourcc=' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp \
+      || { echo "0014 : le journal AddFB2 est absent" >&2; exit 1; }
+
+    # 0015 : journal de CRendererDRMPRIME::Create (format, modifier, linear10,
+    # selection FindVideoAndGuiPlane de Kodi 22).
+    substituteInPlace \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+      --replace-fail '    uint64_t modifier = desc->objects[0].format_modifier;' \
+      $'    uint64_t modifier = desc->objects[0].format_modifier;\n\n    CLog::Log(LOGINFO,\n              "CRendererDRMPRIME::Create format=0x{:x} modifier=0x{:x} size={}x{} linear10={}",\n              format, modifier, buf->GetWidth(), buf->GetHeight(),\n              modifier == DRM_FORMAT_MOD_LINEAR &&\n                  (format == DRM_FORMAT_P010 || format == DRM_FORMAT_P210) &&\n                  buf->GetWidth() > 2560);'
+    substituteInPlace \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+      --replace-fail '    if (!drm->FindVideoAndGuiPlane(format, modifier, width, height))' \
+      $'    bool found = drm->FindVideoAndGuiPlane(format, modifier, width, height);\n    CLog::Log(LOGINFO, "CRendererDRMPRIME::Create findPlane={}", found);\n    if (!found)'
+    grep -q 'CRendererDRMPRIME::Create format=0x' \
+      xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp \
+      || { echo "0015 : le journal de Create est absent" >&2; exit 1; }
   '';
 
   # Elagage identique a pkgs/kodi/default.nix.

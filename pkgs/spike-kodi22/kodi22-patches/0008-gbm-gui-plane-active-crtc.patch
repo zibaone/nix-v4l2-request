@@ -1,0 +1,22 @@
+--- a/xbmc/windowing/gbm/drm/DRMUtils.cpp
++++ b/xbmc/windowing/gbm/drm/DRMUtils.cpp
+@@ -200,6 +200,19 @@
+ 
+   for (auto& crtc : m_encoder->GetPossibleCrtcs(m_crtcs, m_crtc))
+   {
++    /* Ne retenir que le CRTC qui pilote reellement le connecteur. Sur les SoC
++     * ou plusieurs mixers partagent possible_crtcs (H616 : deux moteurs
++     * d'affichage, un seul relie a l'HDMI), la preference pour le plan
++     * d'identifiant le plus eleve conduit a un CRTC sans sortie : l'image
++     * n'apparait jamais et les flips expirent cote noyau (mesure du
++     * 2026-12-02 sur OrangePi Zero 3 : crtc 66 choisi au lieu de 49).
++     * Sans CRTC courant sur l'encodeur, le mux TCON-TOP ne route que le
++     * mixer 0 vers la sortie : on exclut les CRTC d'offset > 0. */
++    if (m_encoder->GetCrtcId() && crtc->GetId() != m_encoder->GetCrtcId())
++      continue;
++    if (!m_encoder->GetCrtcId() && crtc->GetOffset() > 0)
++      continue;
++
+     for (auto& plane : m_planes)
+     {
+       if (m_video_plane && m_video_plane->GetId() == plane.get()->GetId())

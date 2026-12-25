@@ -101,12 +101,17 @@
 
           # Amorce de port Kodi 22 + FFmpeg 9.0.2 (branche spike, NON PROMUE).
           # Les paquets livres ci-dessus restent sur 21.3 / FFmpeg 6.1.6.
-          # ffmpeg-9-spike est une base nue sans v4l2-request ; kodi-22-spike
-          # n'integre que les 7 patchs verifies applicables sur 22.0rc2-Piers.
-          # Voir docs/kodi22-ffmpeg9-port-plan.md.
+          # ffmpeg-9-spike est la base nue (sans serie v4l2-request) ;
+          # ffmpeg-9-v4l2request-spike porte la serie 0001-0010 rebasee et
+          # adaptée aux internes 9.0, avec T0-T22 et le gate hwconfig.
+          # kodi-22-spike n'integre que les 7 patchs verifies applicables sur
+          # 22.0rc2-Piers. Voir docs/kodi22-ffmpeg9-rebase-notes.md.
           ffmpeg-9-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9.nix { };
+          ffmpeg-9-v4l2request-spike =
+            (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9-v4l2request.nix
+              { };
           kodi-22-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22 {
-            ffmpeg = self.packages.${system}.ffmpeg-9-spike;
+            ffmpeg = self.packages.${system}.ffmpeg-9-v4l2request-spike;
           };
         }
       );
@@ -225,6 +230,75 @@
                 ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
                   ${./pkgs/ffmpeg-v4l2request/test-afbc-selection.c} -o check \
                   -I${pkgs.lib.getDev ffmpeg}/include -I${pkgs.libdrm.dev}/include \
+                  $(pkg-config --cflags --libs libavutil)
+                ./check | tee $out
+              '';
+
+          # Gates du port FFmpeg 9.0.2 + serie v4l2-request (spike, NON PROMU).
+          # Les memes tests que la ligne 6.1.6, executes sur le paquet 9.0.2 :
+          # T0-T22, contrat hwconfig, fourcc AFBC, transport afbc_mode et
+          # selection/geometrie AFBC (VOD 3840x1606 dans 3840x2160).
+          ffmpeg9-hwconfig = self.packages.${system}.ffmpeg-9-v4l2request-spike.passthru.tests.hwconfigTest;
+          ffmpeg9-v4l2-errors =
+            self.packages.${system}.ffmpeg-9-v4l2request-spike.passthru.tests.v4l2RequestErrors;
+          ffmpeg9-afbc-fourcc =
+            let
+              ffmpeg9 = self.packages.${system}.ffmpeg-9-v4l2request-spike;
+            in
+            pkgs.runCommand "check-ffmpeg9-afbc-fourcc"
+              {
+                so = pkgs.lib.getLib ffmpeg9;
+              }
+              ''
+                found=0
+                for f in $so/lib/libavcodec.so.*; do
+                  [ -f "$f" ] || continue
+                  found=1
+                  for cc in AS01 AS12; do
+                    grep -aq "$cc" "$f" || { echo "fourcc $cc absent de $f" >&2; exit 1; }
+                  done
+                done
+                [ "$found" = 1 ] || { echo "aucune libavcodec.so.*" >&2; exit 1; }
+                found=0
+                for f in $so/lib/libavutil.so.*; do
+                  [ -f "$f" ] || continue
+                  found=1
+                  grep -aq "afbc_mode" "$f" || { echo "afbc_mode absent de $f" >&2; exit 1; }
+                done
+                [ "$found" = 1 ] || { echo "aucune libavutil.so.*" >&2; exit 1; }
+                touch $out
+              '';
+          ffmpeg9-afbc-hwdevice-opt =
+            let
+              ffmpeg9 = self.packages.${system}.ffmpeg-9-v4l2request-spike;
+            in
+            pkgs.runCommand "check-ffmpeg9-afbc-hwdevice-opt"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [ (pkgs.lib.getDev ffmpeg9) ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-hwdevice.c} -o check \
+                  $(pkg-config --cflags --libs libavutil)
+                LD_LIBRARY_PATH=${pkgs.lib.getLib ffmpeg9}/lib ./check | tee $out
+              '';
+          ffmpeg9-afbc-selection =
+            let
+              ffmpeg9 = self.packages.${system}.ffmpeg-9-v4l2request-spike;
+            in
+            pkgs.runCommand "check-ffmpeg9-afbc-selection"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [
+                  (pkgs.lib.getDev ffmpeg9)
+                  pkgs.libdrm
+                ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-selection.c} -o check \
+                  -I${pkgs.lib.getDev ffmpeg9}/include -I${pkgs.libdrm.dev}/include \
                   $(pkg-config --cflags --libs libavutil)
                 ./check | tee $out
               '';

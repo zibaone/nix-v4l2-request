@@ -1,0 +1,110 @@
+--- a/xbmc/utils/EGLFence.h
++++ b/xbmc/utils/EGLFence.h
+@@ -29,6 +29,7 @@
+   void CreateFence();
+   void DestroyFence();
+   bool IsSignaled();
++  void WaitSyncFence();
+ 
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+   void CreateKMSFence(int fd);
+@@ -45,6 +46,7 @@
+   PFNEGLCREATESYNCKHRPROC m_eglCreateSyncKHR{nullptr};
+   PFNEGLDESTROYSYNCKHRPROC m_eglDestroySyncKHR{nullptr};
+   PFNEGLGETSYNCATTRIBKHRPROC m_eglGetSyncAttribKHR{nullptr};
++  PFNEGLCLIENTWAITSYNCKHRPROC m_eglClientWaitSyncKHR{nullptr};
+ 
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+   EGLSyncKHR CreateFence(int fd);
+@@ -53,7 +55,6 @@
+   EGLSyncKHR m_kmsFence{EGL_NO_SYNC_KHR};
+ 
+   PFNEGLDUPNATIVEFENCEFDANDROIDPROC m_eglDupNativeFenceFDANDROID{nullptr};
+-  PFNEGLCLIENTWAITSYNCKHRPROC m_eglClientWaitSyncKHR{nullptr};
+   PFNEGLWAITSYNCKHRPROC m_eglWaitSyncKHR{nullptr};
+ #endif
+ };
+--- a/xbmc/utils/EGLFence.cpp
++++ b/xbmc/utils/EGLFence.cpp
+@@ -22,12 +22,15 @@
+     m_eglGetSyncAttribKHR(
+         CEGLUtils::GetRequiredProcAddress<PFNEGLGETSYNCATTRIBKHRPROC>("eglGetSyncAttribKHR"))
+ {
++#if defined(EGL_KHR_fence_sync)
++  m_eglClientWaitSyncKHR =
++      CEGLUtils::GetRequiredProcAddress<PFNEGLCLIENTWAITSYNCKHRPROC>("eglClientWaitSyncKHR");
++#endif
++
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+   m_eglDupNativeFenceFDANDROID =
+       CEGLUtils::GetRequiredProcAddress<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(
+           "eglDupNativeFenceFDANDROID");
+-  m_eglClientWaitSyncKHR =
+-      CEGLUtils::GetRequiredProcAddress<PFNEGLCLIENTWAITSYNCKHRPROC>("eglClientWaitSyncKHR");
+   m_eglWaitSyncKHR = CEGLUtils::GetRequiredProcAddress<PFNEGLWAITSYNCKHRPROC>("eglWaitSyncKHR");
+ #endif
+ }
+@@ -80,6 +83,15 @@
+   return false;
+ }
+ 
++void CEGLFence::WaitSyncFence()
++{
++  if (!m_eglClientWaitSyncKHR || m_fence == EGL_NO_SYNC_KHR)
++    return;
++
++  m_eglClientWaitSyncKHR(m_display, m_fence, 0, EGL_FOREVER_KHR);
++  DestroyFence();
++}
++
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+ EGLSyncKHR CEGLFence::CreateFence(int fd)
+ {
+--- a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
++++ b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+@@ -30,12 +30,15 @@
+ #include "utils/BufferObjectFactory.h"
+ #include "utils/DMAHeapBufferObject.h"
+ #include "utils/DumbBufferObject.h"
++#include "utils/EGLFence.h"
++#include "utils/EGLUtils.h"
+ #include "utils/GBMBufferObject.h"
+ #include "utils/UDMABufferObject.h"
+ #include "utils/XTimeUtils.h"
+ #include "utils/log.h"
+ #include "windowing/WindowSystemFactory.h"
+ 
++#include <memory>
+ #include <mutex>
+ 
+ #include <gbm.h>
+@@ -158,12 +161,29 @@
+       }
+ #endif
+ 
++      /* En mode commits bloquants (KODI_GBM_DISABLE_ASYNC_FENCE=1), m_eglFence
++       * est nul : aucun IN_FENCE_FD n'est attache au plan GUI et le buffer
++       * peut etre presente au DRM alors que panfrost le dessine encore.
++       * Une fence EGL standard (sans duplication de descripteur Android, qui
++       * echoue sur panfrost/H618) attend la fin du rendu GPU avant FlipPage. */
++      std::unique_ptr<KODI::UTILS::EGL::CEGLFence> blockingFence;
++      if (!m_eglFence &&
++          CEGLUtils::HasExtension(m_eglContext.GetEGLDisplay(), "EGL_KHR_fence_sync"))
++      {
++        blockingFence = std::make_unique<KODI::UTILS::EGL::CEGLFence>(
++            m_eglContext.GetEGLDisplay());
++        blockingFence->CreateFence();
++      }
++
+       if (!m_eglContext.TrySwapBuffers())
+       {
+         CEGLUtils::Log(LOGERROR, "eglSwapBuffers failed");
+         throw std::runtime_error("eglSwapBuffers failed");
+       }
+ 
++      if (blockingFence)
++        blockingFence->WaitSyncFence();
++
+ #if defined(EGL_ANDROID_native_fence_sync) && defined(EGL_KHR_fence_sync)
+       if (async)
+       {
