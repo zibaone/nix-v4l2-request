@@ -261,3 +261,53 @@ jobs:
 
       - name: Formatage
         run: nix build -L .#checks.x86_64-linux.formatting
+
+  # Spike Kodi 22 + FFmpeg 9 (NON PROMU) : construit réellement le paquet
+  # aarch64 sur runner ARM natif, uniquement sur la branche spike. Les jobs
+  # ci-dessus évaluent `kodi-22-spike` via `nix flake check` mais ne le
+  # compilent pas : un CI vert ne prouvait pas que la closure du spike tient.
+  # Aucune publication au cache, aucun paquet livré (21.3 / FFmpeg 6.1.6)
+  # n'est modifié ni reconstruit par ce job.
+  spike-kodi22-aarch64:
+    if: github.ref == 'refs/heads/spike/kodi22-ffmpeg9-rebase-20261225'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Disque — monter /mnt sur /nix si c'est un volume séparé
+        run: |
+          echo "=== avant ==="
+          df -h / /mnt || true
+          if [ -d /mnt ] && [ "$(df --output=target /mnt | tail -1)" = "/mnt" ]; then
+            sudo mkdir -p /mnt/nix /nix
+            sudo mount --bind /mnt/nix /nix
+            echo "=== /nix monté sur /mnt ==="
+          else
+            echo "=== /mnt absent ou sur le même fs que / : le disque racine suffit ==="
+          fi
+          df -h / || true
+          echo "cpu: $(nproc) | ram: $(free -g | awk '/^Mem:/{print $2}') Go"
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = 4
+            cores = 0
+
+      # Lecture seule du cache partagé pour ne pas recompiler les dépendances
+      # déjà présentes ; `skipPush: true` ne publie rien depuis le spike.
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ vars.CACHIX_CACHE || 'nixelec' }}
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          skipPush: true
+
+      - name: Build kodi-22-spike (aarch64, chronométré)
+        run: |
+          s=$(date +%s)
+          nix build -L .#packages.aarch64-linux.kodi-22-spike
+          d=$(( $(date +%s) - s ))
+          echo "| kodi-22-spike | ${d}s |" | tee -a "$GITHUB_STEP_SUMMARY"
+          nix path-info -S .#packages.aarch64-linux.kodi-22-spike | tee -a "$GITHUB_STEP_SUMMARY"

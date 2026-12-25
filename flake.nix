@@ -22,6 +22,38 @@
           overlays = [ self.overlays.default ];
         };
 
+      # Instance nixpkgs réservée à `kodi-22-spike` : overlay local qui
+      # remplace UNIQUEMENT `swig` par 4.5.1 (xbmc/interfaces/swig/CMakeLists.txt:8
+      # exige >= 4.5.0, le pin partagé cd4ea8d5 fournit 4.4.1). La recette est
+      # importée de nixpkgs c8885d2a sans basculer le flake sur 26.11 : le pin
+      # global, les paquets livrés 21.3 / FFmpeg 6.1.6 et le cache restent
+      # inchangés. `-DENABLE_INTERNAL_SWIG=ON` déclencherait un téléchargement
+      # réseau (FindSWIG.cmake:39-64), interdit en sandbox Nix.
+      kodi22PkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [
+            self.overlays.default
+            (final: prev: {
+              swig = final.callPackage ./pkgs/spike-kodi22/swig-4.5.1.nix { };
+              # SWIG 4.5.1 a retire la macro interne `%new_copy_array`
+              # (typemaps/swigmacros.swg:47) encore utilisee par
+              # libapparmor 4.1.7 `swig/SWIG/libapparmor.i:146` pour les
+              # bindings Perl/Python : `error: expected expression before '%' token`.
+              # `%new_array` + memcpy preserve l'allocation liberee par
+              # `%delete_array` du typemap freearg. Override local au spike.
+              libapparmor = (prev.libapparmor.override { swig = final.swig; }).overrideAttrs (old: {
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace swig/SWIG/libapparmor.i \
+                    --replace-fail '$1 = %new_copy_array(con_ptr, con_len+1, char);' \
+                      '$1 = (char *)memcpy(%new_array(con_len+1, char), con_ptr, con_len+1);'
+                '';
+              });
+            })
+          ];
+        };
+
       # Paquets système élagués (pipewire, wlroots, v4l-utils, ffmpeg-headless)
       # — même instance que celle de l'image kiosque.
       kioskFor =
@@ -110,7 +142,7 @@
           ffmpeg-9-v4l2request-spike =
             (pkgsFor system).callPackage ./pkgs/spike-kodi22/ffmpeg9-v4l2request.nix
               { };
-          kodi-22-spike = (pkgsFor system).callPackage ./pkgs/spike-kodi22 {
+          kodi-22-spike = (kodi22PkgsFor system).callPackage ./pkgs/spike-kodi22 {
             ffmpeg = self.packages.${system}.ffmpeg-9-v4l2request-spike;
           };
         }
@@ -326,7 +358,8 @@
           # `self` plutôt que `./.` pour que le chemin soit celui du dépôt
           # évalué, pas du répertoire courant.
           formatting = pkgs.runCommand "check-nixfmt" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-            nixfmt --check ${self}/flake.nix ${self}/overlays/*.nix ${self}/pkgs/*/default.nix
+            nixfmt --check ${self}/flake.nix ${self}/overlays/*.nix ${self}/pkgs/*/default.nix \
+              ${self}/pkgs/spike-kodi22/swig-4.5.1.nix
             touch $out
           '';
         }
