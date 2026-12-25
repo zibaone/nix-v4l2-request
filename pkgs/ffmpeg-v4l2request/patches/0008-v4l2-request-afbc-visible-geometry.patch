@@ -1,0 +1,160 @@
+From 17c583d15e7e626c9c6b35d6a3e4f3caf6c04a29 Mon Sep 17 00:00:00 2001
+From: agent <agent@local>
+Date: Mon, 14 Dec 2026 22:58:35 +0100
+Subject: [PATCH] v4l2_request: exposer la taille visible et le crop AFBC
+
+---
+ libavcodec/v4l2_request.c      | 80 +++++++++++++++++++++++++++++-----
+ libavcodec/v4l2_request_afbc.h | 56 +++++++++++++++++++++++-
+ 2 files changed, 124 insertions(+), 12 deletions(-)
+
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 815236e..8a2e48b
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -373,6 +373,63 @@
+     return 0;
+ }
+ 
++/*
++ * Exposer la taille visible sur l'AVFrame quand la capture est AFBC.
++ *
++ * Le descripteur DRM et le framebuffer restent batis sur ctx->format (le
++ * S_FMT, donc la taille du tampon et du mode) : on ne change que ce que Kodi
++ * lit pour calculer SRC_W/SRC_H. Le chemin lineaire n'est pas touche, et un
++ * driver qui a ajuste AS01 en P010 est detecte par le fourcc negocie : pas de
++ * crop sur un tampon qui n'est pas compresse.
++ */
++static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_request_afbc_geometry geo;
++    uint32_t pixelformat;
++    int capture_w, capture_h;
++    int afbc = 0;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
++        pixelformat = ctx->format.fmt.pix_mp.pixelformat;
++        capture_w   = ctx->format.fmt.pix_mp.width;
++        capture_h   = ctx->format.fmt.pix_mp.height;
++    } else {
++        pixelformat = ctx->format.fmt.pix.pixelformat;
++        capture_w   = ctx->format.fmt.pix.width;
++        capture_h   = ctx->format.fmt.pix.height;
++    }
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
++        const struct v4l2_request_capture_pixelformat *entry =
++            &v4l2_request_capture_pixelformats[i];
++
++        if (entry->pixelformat == pixelformat) {
++            afbc = entry->afbc &&
++                   entry->drm_format == DRM_FORMAT_YUV420_10BIT;
++            break;
++        }
++    }
++    if (!afbc)
++        return;
++
++    if (!v4l2_request_afbc_geometry(capture_w, capture_h,
++                                    avctx->width, avctx->height, &geo))
++        return;
++
++    frame->width       = geo.width;
++    frame->height      = geo.height;
++    frame->crop_left   = geo.crop_left;
++    frame->crop_top    = geo.crop_top;
++    frame->crop_right  = geo.crop_right;
++    frame->crop_bottom = geo.crop_bottom;
++
++    av_log(avctx, AV_LOG_DEBUG,
++           "%s: AFBC capture %dx%d, picture %dx%d, crop_right=%d crop_bottom=%d\n",
++           __func__, capture_w, capture_h, frame->width, frame->height,
++           frame->crop_right, frame->crop_bottom);
++}
++
+ static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+@@ -571,6 +628,8 @@
+     }
+ 
+     if (last_slice) {
++        /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
++        v4l2_request_set_afbc_frame_geometry(avctx, frame);
+         ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
+         if (ret < 0) {
+             ctx->failed = 1;
+diff --git a/libavcodec/v4l2_request_afbc.h b/libavcodec/v4l2_request_afbc.h
+index a974817..a63dcd1
+--- a/libavcodec/v4l2_request_afbc.h
++++ b/libavcodec/v4l2_request_afbc.h
+@@ -21,14 +21,66 @@
+     int afbc;
+ };
+ 
+-/* CRTC mode is the displayed size; coded_width/height include CTU padding. */
++/*
++ * CRTC mode is the capture buffer size; coded_width/height include CTU padding.
++ * La largeur doit rester exacte, mais la picture visible peut etre plus courte
++ * que le mode : un VOD 3840x1606 est capture dans un tampon 3840x2160, et les
++ * lignes en trop sont recadrees via AVFrame.crop_bottom (voir 0008). Au dela
++ * du tampon, ou a une autre largeur, il faudrait le scaler VI, qui ramene la
++ * chroma AFBC a zero (image verte) : on reste alors en lineaire.
++ */
+ static inline int v4l2_request_afbc_display_match(unsigned int mode_w,
+                                                   unsigned int mode_h,
+                                                   unsigned int display_w,
+                                                   unsigned int display_h)
+ {
+     return mode_w > 0 && mode_h > 0 &&
+-           display_w == mode_w && display_h == mode_h;
++           display_w == mode_w &&
++           display_h > 0 && display_h <= mode_h;
++}
++
++/*
++ * Geometrie publiee sur l'AVFrame quand la capture est AFBC.
++ *
++ * Le VIDIOC_S_FMT suit la taille codee (le mode du CRTC), mais la picture
++ * reellement visible peut etre plus petite : un flux VOD 3840x1606 est capture
++ * dans un tampon 3840x2160, et le HEVC 3840x2160 est code 3840x2176. Sans
++ * crop, Kodi scanne le padding comme de l'image (zone rose). Le tampon et le
++ * framebuffer DRM gardent la taille du S_FMT ; seuls SRC_W/SRC_H, que Kodi
++ * deduit de l'AVFrame, doivent suivre la taille visible. Le padding est
++ * expose en crop_right/crop_bottom pour que Kodi le retire du SRC.
++ */
++struct v4l2_request_afbc_geometry {
++    int width;         /* largeur visible, mise sur AVFrame.width */
++    int height;        /* hauteur visible, mise sur AVFrame.height */
++    int crop_left;     /* toujours 0 : l'image est alignee en haut a gauche */
++    int crop_top;      /* toujours 0 */
++    int crop_right;    /* colonnes de padding a droite du S_FMT */
++    int crop_bottom;   /* lignes de padding sous la picture visible */
++};
++
++/*
++ * Calcul pur, sans ioctl : taille visible + padding depuis la taille de
++ * capture (ctx->format apres S_FMT) et la taille visible (avctx->width/height).
++ * Rend 0 si une dimension est absente ou si le visible deborde du tampon :
++ * dans ce cas l'appelant ne touche pas a l'AVFrame.
++ */
++static inline int v4l2_request_afbc_geometry(int capture_w, int capture_h,
++                                             int visible_w, int visible_h,
++                                             struct v4l2_request_afbc_geometry *geo)
++{
++    if (capture_w <= 0 || capture_h <= 0 || visible_w <= 0 || visible_h <= 0)
++        return 0;
++    if (visible_w > capture_w || visible_h > capture_h)
++        return 0;
++
++    geo->width       = visible_w;
++    geo->height      = visible_h;
++    geo->crop_left   = 0;
++    geo->crop_top    = 0;
++    geo->crop_right  = capture_w - visible_w;
++    geo->crop_bottom = capture_h - visible_h;
++    return 1;
+ }
+ 
+ /*

@@ -1,0 +1,63 @@
+From f7702a400532f1b6f63ff4d2cdf19c420dae032d Mon Sep 17 00:00:00 2001
+From: agent <agent@local>
+Date: Mon, 14 Dec 2026 00:37:52 +0100
+Subject: [PATCH] vp9: sonde avec un descriptif 10 bits neutre
+
+---
+ libavcodec/v4l2_request_vp9.c | 36 ++++++++++++++++-------------------
+ 1 file changed, 16 insertions(+), 20 deletions(-)
+
+diff --git a/libavcodec/v4l2_request_vp9.c b/libavcodec/v4l2_request_vp9.c
+index 9634834..4057c62
+--- a/libavcodec/v4l2_request_vp9.c
++++ b/libavcodec/v4l2_request_vp9.c
+@@ -249,7 +249,22 @@
+ 
+ static int v4l2_request_vp9_init(AVCodecContext *avctx)
+ {
+-    struct v4l2_ctrl_vp9_frame frame;
++    /*
++     * cedrus latches bit_depth from the first VP9_FRAME control and refuses a
++     * deeper frame once the capture queue is busy (ctx->bit_depth <
++     * dec->bit_depth -> EINVAL). No frame header has been parsed yet, so
++     * probe with a neutral 10-bit/4:2:0 baseline: it is valid for the H616
++     * (H265_10_DEC capability) and leaves room for both 8 and 10-bit VP9
++     * streams. The per-frame controls still carry the real parameters.
++     */
++    struct v4l2_ctrl_vp9_frame frame = {
++        .profile = 2,
++        .bit_depth = 10,
++        .flags = V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
++                 V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING,
++        .frame_width_minus_1 = (avctx->width ? avctx->width : 64) - 1,
++        .frame_height_minus_1 = (avctx->height ? avctx->height : 64) - 1,
++    };
+ 
+     struct v4l2_ext_control control[] = {
+         {
+@@ -259,25 +274,6 @@
+         },
+     };
+ 
+-    fill_frame(&frame, avctx);
+-
+-    /*
+-     * At this point no frame header has been parsed yet, so fill_frame()
+-     * leaves bit_depth, the chroma subsampling flags and the dimensions
+-     * unset. The kernel's try_ctrl rejects such a descriptor with -EINVAL,
+-     * which makes the probe report "No V4L2 media device found" even though
+-     * the driver is perfectly capable. Probe with a valid baseline
+-     * descriptor instead; the per-frame controls still carry the real
+-     * stream parameters.
+-     */
+-    frame.profile = 0;
+-    frame.bit_depth = 8;
+-    frame.flags |= V4L2_VP9_FRAME_FLAG_X_SUBSAMPLING |
+-                   V4L2_VP9_FRAME_FLAG_Y_SUBSAMPLING;
+-    frame.frame_width_minus_1 = (avctx->width ? avctx->width : 64) - 1;
+-    frame.frame_height_minus_1 = (avctx->height ? avctx->height : 64) - 1;
+-
+-    // TODO: check V4L2_CID_MPEG_VIDEO_VP9_PROFILE
+     return ff_v4l2_request_init(avctx, V4L2_PIX_FMT_VP9_FRAME, 3 * 1024 * 1024, control, FF_ARRAY_ELEMS(control));
+ }
+ 

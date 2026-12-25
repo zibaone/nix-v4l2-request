@@ -1,0 +1,121 @@
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 8a2e48b..adb5be5
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -806,16 +806,20 @@
+     return -1;
+ }
+ 
+-static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type type, uint32_t pixelformat, uint32_t buffersize)
++static int v4l2_request_set_format(AVCodecContext *avctx, enum v4l2_buf_type type,
++                                   uint32_t pixelformat, uint32_t buffersize,
++                                   uint32_t target_w, uint32_t target_h)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    uint32_t width  = target_w ? target_w : (uint32_t)avctx->coded_width;
++    uint32_t height = target_h ? target_h : (uint32_t)avctx->coded_height;
+     struct v4l2_format format = {
+         .type = type,
+     };
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
+-        format.fmt.pix_mp.width = avctx->coded_width;
+-        format.fmt.pix_mp.height = avctx->coded_height;
++        format.fmt.pix_mp.width = width;
++        format.fmt.pix_mp.height = height;
+         format.fmt.pix_mp.pixelformat = pixelformat;
+         format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
+         /*
+@@ -825,8 +829,8 @@
+          */
+         format.fmt.pix_mp.num_planes = (pixelformat == V4L2_PIX_FMT_NV12M) ? 2 : 1;
+     } else {
+-        format.fmt.pix.width = avctx->coded_width;
+-        format.fmt.pix.height = avctx->coded_height;
++        format.fmt.pix.width = width;
++        format.fmt.pix.height = height;
+         format.fmt.pix.pixelformat = pixelformat;
+         format.fmt.pix.sizeimage = buffersize;
+     }
+@@ -1024,12 +1028,31 @@
+             av_log(avctx, AV_LOG_WARNING,
+                    "%s: AFBC requested for display %dx%d but the driver enumerates no AFBC capture format; keeping linear\n",
+                    __func__, avctx->width, avctx->height);
+-        } else if (v4l2_request_set_format(avctx, type, afbc_format, 0) < 0) {
+-            av_log(avctx, AV_LOG_WARNING,
+-                   "%s: AFBC capture format %s refused, %s (%d); keeping linear\n",
+-                   __func__, av_fourcc2str(afbc_format), strerror(errno), errno);
+-        } else if (v4l2_request_get_capture_format(ctx, &negotiated) == 0 &&
+-                   negotiated != afbc_format) {
++        } else {
++            /* Le tampon AFBC doit suivre le mode du CRTC, pas la hauteur codee
++             * du flux : un VOD 3840x1606 dans un mode 3840x2160 doit rester
++             * dans un buffer 2160 lignes (multiple de 16), sinon le plan DRM
++             * recadre un buffer non aligne et affiche des stries. 0008 publie
++             * ensuite le crop_bottom pour ne scanner que l'image visible. */
++            unsigned int mode_w = 0;
++            unsigned int mode_h = 0;
++            uint32_t target_w = 0;
++            uint32_t target_h = 0;
++            if (afbc_mode && sscanf(afbc_mode, "%ux%u", &mode_w, &mode_h) == 2 &&
++                mode_w > 0 && mode_h > 0 &&
++                mode_w == (unsigned int)avctx->width &&
++                (unsigned int)avctx->height > 0 &&
++                (unsigned int)avctx->height <= mode_h) {
++                target_w = mode_w;
++                target_h = mode_h;
++            }
++            if (v4l2_request_set_format(avctx, type, afbc_format, 0,
++                                        target_w, target_h) < 0) {
++                av_log(avctx, AV_LOG_WARNING,
++                       "%s: AFBC capture format %s refused, %s (%d); keeping linear\n",
++                       __func__, av_fourcc2str(afbc_format), strerror(errno), errno);
++            } else if (v4l2_request_get_capture_format(ctx, &negotiated) == 0 &&
++                       negotiated != afbc_format) {
+             /* A driver without the HEVC AFBC path keeps P010: never build an
+              * AFBC DRM descriptor over a linear buffer. */
+             av_log(avctx, AV_LOG_WARNING,
+@@ -1039,6 +1062,7 @@
+             av_log(avctx, AV_LOG_DEBUG, "%s: selecting AFBC capture format %s\n", __func__,
+                    av_fourcc2str(afbc_format));
+             return 0;
++            }
+         }
+     }
+ 
+@@ -1046,7 +1070,7 @@
+         if (!v4l2_request_format_allowed(avctx, i))
+             continue;
+         if (pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
+-            return v4l2_request_set_format(avctx, type, pixelformat, 0);
++            return v4l2_request_set_format(avctx, type, pixelformat, 0, 0, 0);
+     }
+ 
+     while (ioctl(ctx->video_fd, VIDIOC_ENUM_FMT, &fmtdesc) >= 0) {
+@@ -1054,7 +1078,7 @@
+             if (!v4l2_request_format_allowed(avctx, i))
+                 continue;
+             if (fmtdesc.pixelformat == v4l2_request_capture_pixelformats[i].pixelformat)
+-                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0);
++                return v4l2_request_set_format(avctx, type, fmtdesc.pixelformat, 0, 0, 0);
+         }
+ 
+         fmtdesc.index++;
+@@ -1063,7 +1087,7 @@
+     for (int i = 0; i < FF_ARRAY_ELEMS(v4l2_request_capture_pixelformats); i++) {
+         uint32_t pixelformat = v4l2_request_capture_pixelformats[i].pixelformat;
+         if (!v4l2_request_try_format(avctx, type, pixelformat))
+-            return v4l2_request_set_format(avctx, type, pixelformat, 0);
++            return v4l2_request_set_format(avctx, type, pixelformat, 0, 0, 0);
+     }
+ #endif
+ 
+@@ -1137,7 +1161,7 @@
+         goto fail;
+     }
+ 
+-    ret = v4l2_request_set_format(avctx, ctx->output_type, pixelformat, buffersize);
++    ret = v4l2_request_set_format(avctx, ctx->output_type, pixelformat, buffersize, 0, 0);
+     if (ret < 0) {
+         av_log(avctx, AV_LOG_ERROR, "%s: set output format failed, %s (%d)\n", __func__, strerror(errno), errno);
+         ret = AVERROR(EINVAL);

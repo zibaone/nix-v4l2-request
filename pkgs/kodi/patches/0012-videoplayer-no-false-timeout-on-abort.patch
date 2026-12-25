@@ -1,0 +1,24 @@
+OutputPicture : ne pas journaliser de faux timeout quand l'attente est avortée
+
+Lors d'un zapping ou d'un flush, m_bAbortOutput est posé avant l'appel à
+m_renderManager.WaitForBuffer() : l'attente est avortée et renvoie une valeur
+négative, puis OutputPicture() renvoie OUTPUT_AGAIN. Le test ne filtrait que
+DVD_PLAYSPEED_PAUSE, si bien que chaque avortement produisait un avertissement
+「 OutputPicture - timeout waiting for buffer 」 dans kodi.log alors qu'aucun
+timeout n'avait eu lieu (trois occurrences observées au zapping sur H96 #2).
+
+Ajouter « && !m_bAbortOutput » à la condition de journalisation : seuls les
+vrais timeouts (attente arrivée à échéance sans avortement) restent en
+LOGWARNING. Le retour OUTPUT_AGAIN est inchangé.
+
+--- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+@@ -929,7 +929,7 @@
+   int buffer = m_renderManager.WaitForBuffer(m_bAbortOutput, maxWaitTime);
+   if (buffer < 0)
+   {
+-    if (m_speed != DVD_PLAYSPEED_PAUSE)
++    if (m_speed != DVD_PLAYSPEED_PAUSE && !m_bAbortOutput)
+       CLog::Log(LOGWARNING, "{} - timeout waiting for buffer", __FUNCTION__);
+     return OUTPUT_AGAIN;
+   }

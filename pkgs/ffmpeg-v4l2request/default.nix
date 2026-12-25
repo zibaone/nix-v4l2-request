@@ -29,6 +29,8 @@
   runCommandLocal,
   udev,
   libdrm,
+  linuxHeaders,
+  python3,
 }:
 
 let
@@ -59,6 +61,52 @@ let
       # max slices, 800 ») avant la moindre image. Aligner l'array sur la
       # capacité réelle du driver.
       ./patches/0004-v4l2-request-hevc-max-slices.patch
+      # 0005 : le choix AFBC devient une propriété du hwdevice DRM
+      # (`afbc_mode=WxH`, lue dans av_hwdevice_ctx_create), donc par flux, et
+      # la sélection exige la taille *affichée* == ce mode au lieu du seuil
+      # « largeur > 2560 ». La taille codée ne peut pas servir : HEVC la padde
+      # au multiple de CTU (4K = 3840x2176 codé pour 3840x2160 affiché), et le
+      # mode du CRTC décrit l'affichage. Le seuil, lui, choisissait l'AFBC pour
+      # du 4K 10 bits mis à l'échelle, où le scaler VI ramène la chroma à zéro
+      # (image verte). Sans mode, l'AFBC n'est plus demandé : P010 linéaire, et
+      # la garde 0010 de Kodi renvoie le 10 bits linéaire large au GLES.
+      # V4L2_REQUEST_AFBC=0 ne veto plus que le repli par variable
+      # d'environnement (V4L2_REQUEST_AFBC_MODE, bancs en ligne de commande) :
+      # un mode publié sur le hwdevice est autoritaire, sinon l'unité kiosque
+      # du banc qui exporte =0 neutraliserait silencieusement Kodi 0013.
+      ./patches/0005-v4l2-request-afbc-mode-par-flux.patch
+      # 0006 : rend la decision AFBC testable sans materiel. La boucle
+      # d'enumeration, le filtre de profondeur et la comparaison taille
+      # affichee/mode sont extraits dans un header utilise aussi par le check
+      # `afbc-selection`. P010 enumere avant AS01 ne peut plus etre choisi.
+      ./patches/0006-v4l2-request-afbc-select-helper.patch
+      # 0007 : sonde VP9 avec un descriptif neutre 10 bits/4:2:0 au lieu du
+      # 8 bits de 0003. cedrus latche bit_depth au premier controle et refuse
+      # une frame plus profonde des que la file de capture est occupee
+      # (ctx->bit_depth < dec->bit_depth -> EINVAL). Le descriptif 10 bits
+      # laisse la place aux frames 8 et 10 bits ; les controles par frame
+      # portent toujours les vrais parametres.
+      ./patches/0007-v4l2-request-vp9-probe-10bit.patch
+      # 0008 : geometrie AFBC. L'AVFrame publie la taille visible
+      # (avctx->width/height) et le padding en crop_right/crop_bottom : sans
+      # cela Kodi mappe SRC_W/SRC_H sur le tampon entier et scanne le padding
+      # comme de l'image (zone rose sur un VOD 3840x1606 dans un mode 4K).
+      # La selection accepte aussi une picture plus courte que le mode, a
+      # largeur egale : les lignes en plus sont du padding recadre, pas un
+      # scalage VI (qui ramenerait la chroma AFBC a zero). Le calcul pur est
+      # dans v4l2_request_afbc.h et est couvert par le test `afbc-selection`.
+      ./patches/0008-v4l2-request-afbc-visible-geometry.patch
+      # 0009 : le S_FMT AFBC doit réellement suivre le mode du CRTC. Sans ça,
+      # le pilote garde la hauteur codée du flux (3840x1604), non multiple de
+      # 16 : le plan DRM recadre un buffer AFBC non aligné et affiche des
+      # stries horizontales. Le mode fournit un tampon 3840x2160 et 0008
+      # publie alors crop_bottom=556 pour ne scanner que l'image visible.
+      ./patches/0009-v4l2-request-afbc-buffer-suit-le-mode.patch
+      # 0010 : lire le rectangle COMPOSE/BOUNDS publie par le noyau pour le
+      # H.265 AFBC (image decalee de 4 lignes, surface = image + 4). Kodi
+      # recadre ainsi SRC_Y/SRC_H sur la vraie image et construit le FB sur la
+      # surface ecrite ; sans selection, le comportement 0008 reste.
+      ./patches/0010-v4l2-request-afbc-compose.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [
@@ -88,11 +136,41 @@ let
           $(pkg-config --cflags --libs libavcodec libavutil)
         ./check | tee "$out"
       '';
+  # Tests synthétiques d'injection (QBUF/DQBUF/REQUEST_QUEUE/REINIT/timeout/
+  # EINTR/buffer_error/fermeture) exécutés sur les fonctions extraites du
+  # libavcodec/v4l2_request.c patché : le template remplace ioctl/select/close
+  # par des mocks et vérifie les transitions de la machine d'état, notamment
+  # le suivi CAPTURE persistant entre les slices et le nettoyage STREAMOFF.
+  v4l2RequestErrorsTest = stdenv.mkDerivation {
+    pname = "ffmpeg-v4l2request-errors-test";
+    version = "0";
+    inherit (patched) src patches;
+    nativeBuildInputs = [
+      python3
+      linuxHeaders
+    ];
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      python3 ${./tests/test-v4l2-request-errors.py} \
+        --source libavcodec/v4l2_request.c \
+        --template ${./tests/test-v4l2-request-errors-template.c} \
+        --cc ${stdenv.cc}/bin/cc \
+        --linux-headers ${linuxHeaders}/include
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      touch "$out"
+      runHook postInstall
+    '';
+  };
 in
 patched.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     tests = (old.passthru.tests or { }) // {
       inherit hwconfigTest;
+      v4l2RequestErrors = v4l2RequestErrorsTest;
     };
   };
 })

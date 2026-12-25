@@ -123,11 +123,18 @@
         {
           hwconfig = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.hwconfigTest;
 
+          # Harnais synthétique T0–T22 : erreurs V4L2 (EPERM/ENOMEM/buffer_error/
+          # STREAMON/STREAMOFF) injectées sur le v4l2_request.c patché.
+          v4l2-errors = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.v4l2RequestErrors;
+
           # Le chemin AFBC a déjà été compilé hors du binaire sans que rien ne
           # le signale : les fourcc `AS01`/`AS12` viennent d'un uapi que les
           # linux-headers de nixpkgs ne définissent pas, et les entrées de la
           # table de capture étaient sous `#if defined(...)`. Un build vert ne
-          # prouve donc rien ici — on relit la bibliothèque produite.
+          # prouve donc rien ici — on relit la bibliothèque produite. Depuis
+          # 0005, le hwdevice DRM lit la clé `afbc_mode` du dictionnaire
+          # d'av_hwdevice_ctx_create() : sans elle dans libavutil, Kodi publie
+          # un mode que personne ne lit et l'AFBC n'est jamais choisi.
           afbc-fourcc =
             pkgs.runCommand "check-ffmpeg-afbc-fourcc"
               {
@@ -149,7 +156,67 @@
                   echo "aucune libavcodec.so.* dans $so/lib" >&2
                   exit 1
                 fi
+                found=0
+                for f in $so/lib/libavutil.so.*; do
+                  [ -f "$f" ] || continue
+                  found=1
+                  if ! grep -aq "afbc_mode" "$f"; then
+                    echo "afbc_mode absent de $f : le hwdevice DRM ne lit pas l'option" >&2
+                    exit 1
+                  fi
+                done
+                if [ "$found" = 0 ]; then
+                  echo "aucune libavutil.so.* dans $so/lib" >&2
+                  exit 1
+                fi
                 touch $out
+              '';
+
+          # Transport de l'option vérifié par exécution, pas par grep :
+          # av_hwdevice_ctx_create() doit recopier `afbc_mode` dans
+          # AVDRMDeviceContext, sinon Kodi 0013 publie un mode que le hwaccel
+          # ne relit jamais. device=NULL : drm_device_create() retourne avant
+          # d'ouvrir /dev/dri, donc le test tourne sans matériel, en x86_64
+          # comme en aarch64.
+          afbc-hwdevice-opt =
+            let
+              ffmpeg = self.packages.${system}.ffmpeg-v4l2request;
+            in
+            pkgs.runCommand "check-ffmpeg-afbc-hwdevice-opt"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [ (pkgs.lib.getDev ffmpeg) ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-hwdevice.c} -o check \
+                  $(pkg-config --cflags --libs libavutil)
+                LD_LIBRARY_PATH=${pkgs.lib.getLib ffmpeg}/lib ./check | tee $out
+              '';
+
+          # Selection/geometrie AFBC : test PUR de la boucle d'enumeration et
+          # du crop, sans /dev/dri. P010 enumere avant AS01 ne doit jamais
+          # faire choisir P010 (defaut K2b) ; un VOD 3840x1606 dans un tampon
+          # 3840x2160 doit rester en AFBC, donner crop_bottom=554, et refuser
+          # une largeur ou une hauteur qui debordent du mode.
+          afbc-selection =
+            let
+              ffmpeg = self.packages.${system}.ffmpeg-v4l2request;
+            in
+            pkgs.runCommand "check-ffmpeg-afbc-selection"
+              {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [
+                  (pkgs.lib.getDev ffmpeg)
+                  pkgs.libdrm
+                ];
+              }
+              ''
+                ${pkgs.stdenv.cc}/bin/cc -Wall -Wextra -Werror -O2 \
+                  ${./pkgs/ffmpeg-v4l2request/test-afbc-selection.c} -o check \
+                  -I${pkgs.lib.getDev ffmpeg}/include -I${pkgs.libdrm.dev}/include \
+                  $(pkg-config --cflags --libs libavutil)
+                ./check | tee $out
               '';
           kiosk-closure = kiosk.buildEnv {
             name = "kiosk-closure";

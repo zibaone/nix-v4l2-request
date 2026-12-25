@@ -327,26 +327,51 @@ Deux autres constats de la même campagne :
   bruit rare et localisé sur la chroma.
 
 Règle retenue : l'AFBC n'est demandé que si **la profondeur est 10 bits** et
-**la taille codée égale le mode d'affichage**. Kodi publie ce mode dans
-`V4L2_REQUEST_AFBC_MODE` (`LxH`) avant d'ouvrir le décodeur ; sans cette
-variable, seule la profondeur décide (comportement inchangé pour les autres
-consommateurs).
+**la taille affichée égale le mode du CRTC**. Le choix est **par flux** :
+`CDVDVideoCodecDRMPRIME::Open()` publie le mode du CRTC sur le hwdevice DRM
+qu'il crée pour ce décodeur (`afbc_mode=WxH`, lu par FFmpeg dans
+`av_hwdevice_ctx_create()`), et seulement si les dimensions du flux égales
+celles du mode. FFmpeg recompare ensuite la taille **affichée**
+(`avctx->width/height`, taille SPS moins la conformance window) à cette valeur,
+pas la taille codée : HEVC padde la picture au multiple de CTU (4K = 3840x2176
+codé pour 3840x2160 affiché, 1080p = 1920x1088 pour 1920x1080), et comparer le
+codé refusait l'AFBC sur tout flux HEVC — c'était le P010 du banc malgré 0013.
+Sans option — ou si elle ne correspond pas — il garde le P010 linéaire. C'est le
+patch Kodi 0013 et le patch FFmpeg 0005.
 
 Le mode doit venir du **CRTC**, pas de la taille de l'interface :
 `CWinSystemBase::GetWidth()` renvoie la taille du rendu GUI (1080p sur un écran
 4K). Mesure du 2026-12-06 avec `GetWidth()` : le 4K 10 bits partait en P010
 linéaire, le plan restait sans framebuffer et chaque commit échouait en `EBUSY`
 (`WARN_ON(!new_plane_state->fb)` dans `drm_atomic_helper_wait_for_fences`), donc
-plus aucune lecture. Le patch lit `CDRMUtils::GetCurrentMode()`.
+plus aucune lecture. Le patch lit `CDRMUtils::GetVideoMode()`
+(`hdisplay`/`vdisplay` du mode courant, faux tant que le mode n'est pas connu) ;
+il n'utilise pas `GetCurrentMode()`, qui déréférence `m_mode` sans garde.
 
-Vérification en CLI sur le banc, sans reconstruire Kodi :
+Vérification en CLI sur le banc, sans reconstruire Kodi (le banc ne passe pas
+par le hwdevice de Kodi : la variable d'environnement porte le même
+renseignement) :
 
 ```
-$ V4L2_REQUEST_AFBC=1 V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
+$ env -u V4L2_REQUEST_AFBC V4L2_REQUEST_AFBC_MODE=3840x2160 ffmpeg -hwaccel drm \
     -hwaccel_output_format drm_prime -i clip_4k10.mp4 -f null -
   v4l2_request_select_capture_format: selecting AFBC capture format AS01
 $ V4L2_REQUEST_AFBC_MODE=1920x1080 …   →  pixelformat=P010
 ```
+
+`V4L2_REQUEST_AFBC=0` ne veto plus que ce repli par variable d'environnement :
+un mode publié sur le hwdevice DRM est autoritaire. L'unité kiosque du banc
+exporte `=0` ; laisser ce veto gagner neutralisait 0013 sans un seul log. Un
+banc CLI dont l'environnement porte déjà `=0` lance donc la commande avec
+`env -u V4L2_REQUEST_AFBC`. Sans aucun mode, l'AFBC n'est jamais demandé —
+avant 0005, la profondeur seule suffisait dès que `V4L2_REQUEST_AFBC=1` était
+posé.
+
+La sélection est tracée en debug (`capture <fourcc>, AFBC mode '<WxH>'
+(<hwdevice|environment>), display WxH, coded WxH, AFBC requested|off`) et
+avertit si l'AFBC est demandé mais qu'aucun format AFBC n'est énuméré, ou si
+le driver ajuste `AS01` en `P010` au `VIDIOC_S_FMT` : le premier cas est un
+noyau sans H.265 AFBC, le second un driver qui refuse le format sans échouer.
 
 `AS01` est l'AFBC 10 bits, `AS12` l'AFBC 8 bits dans cette série de patches.
 
@@ -358,3 +383,20 @@ Matrice mesurée sur le banc, verdict visuel à chaque fois :
 | 1080p 10 bits | P010 linéaire + scaler | propre, 29 img/s |
 | 1080p 8 bits | linéaire + scaler | propre |
 | 4K 8 bits | linéaire | propre |
+
+### Géométrie visible vs tampon (0008)
+
+Le `S_FMT` suit la taille codée, donc le mode du CRTC, et le framebuffer DRM
+reste dimensionné sur ce tampon. En revanche l'AVFrame doit décrire la
+**picture visible** : quand un flux est plus court que le mode (VOD 3840x1606
+dans un tampon 3840x2160), Kodi déduit `SRC_W`/`SRC_H` de l'AVFrame et scanne
+sinon les lignes de padding comme de l'image (zone rose). Le hwaccel publie
+donc `AVFrame.width/height = avctx->width/height` et
+`crop_bottom = capture_height - visible_height` (554 lignes dans l'exemple),
+avec `crop_right` symétrique pour un padding horizontal ; le cas HEVC
+3840x2160 codé 3840x2176 donne `crop_bottom=16`. Le mode peut dépasser la
+hauteur visible (même largeur) : ces lignes sont du padding recadré, pas un
+scalage — au-delà du mode, ou à autre largeur, l'AFBC reste refusé pour ne pas
+réintroduire le chroma à zéro du scaler VI. Le calcul est pur et testé sans
+matériel (`checks.<system>.afbc-selection`) ; l'effet visuel sur le banc reste
+à vérifier.

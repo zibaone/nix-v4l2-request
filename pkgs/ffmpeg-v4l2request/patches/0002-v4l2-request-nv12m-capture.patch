@@ -1,6 +1,8 @@
+diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
+index 85be374..a229c36
 --- a/libavcodec/v4l2_request.h
 +++ b/libavcodec/v4l2_request.h
-@@ -36,10 +36,20 @@
+@@ -53,10 +53,20 @@
  typedef struct V4L2RequestBuffer {
      int index;
      int fd;
@@ -21,9 +23,11 @@
      uint32_t used;
      uint32_t capabilities;
      struct v4l2_buffer buffer;
+diff --git a/libavcodec/v4l2_request.c b/libavcodec/v4l2_request.c
+index 2fdd069..60c90b6
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -144,7 +144,7 @@
+@@ -162,7 +162,7 @@
  
  static int v4l2_request_queue_buffer(V4L2RequestContext *ctx, int request_fd, V4L2RequestBuffer *buf, uint32_t flags)
  {
@@ -32,7 +36,7 @@
      struct v4l2_buffer buffer = {
          .type = buf->buffer.type,
          .memory = buf->buffer.memory,
-@@ -156,9 +156,14 @@
+@@ -174,9 +174,14 @@
      };
  
      if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
@@ -48,7 +52,7 @@
          buffer.m.planes = planes;
      }
  
-@@ -168,7 +173,7 @@
+@@ -186,7 +191,7 @@
  static int v4l2_request_dequeue_buffer(V4L2RequestContext *ctx, V4L2RequestBuffer *buf)
  {
      int ret;
@@ -57,7 +61,7 @@
      struct v4l2_buffer buffer = {
          .type = buf->buffer.type,
          .memory = buf->buffer.memory,
-@@ -176,7 +181,7 @@
+@@ -194,7 +199,7 @@
      };
  
      if (V4L2_TYPE_IS_MULTIPLANAR(buf->buffer.type)) {
@@ -66,8 +70,8 @@
          buffer.m.planes = planes;
      }
  
-@@ -195,6 +200,12 @@
-     uint64_t format_modifier;
+@@ -257,6 +262,12 @@
+     int afbc;
  } v4l2_request_capture_pixelformats[] = {
      { V4L2_PIX_FMT_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
 +    /*
@@ -79,7 +83,7 @@
      { V4L2_PIX_FMT_SUNXI_TILED_NV12, AV_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_ALLWINNER_TILED },
  #if defined(V4L2_PIX_FMT_NV15) && defined(DRM_FORMAT_NV15)
      { V4L2_PIX_FMT_NV15, AV_PIX_FMT_NONE, DRM_FORMAT_NV15, DRM_FORMAT_MOD_LINEAR },
-@@ -231,12 +242,13 @@
+@@ -292,12 +303,13 @@
      AVDRMFrameDescriptor *desc = &req->drm;
      AVDRMLayerDescriptor *layer = &desc->layers[0];
      uint32_t pixelformat = V4L2_TYPE_IS_MULTIPLANAR(format->type) ? format->fmt.pix_mp.pixelformat : format->fmt.pix.pixelformat;
@@ -94,9 +98,9 @@
              break;
          }
      }
-@@ -244,9 +256,41 @@
-     if (!layer->format)
-         return -1;
+@@ -312,9 +324,41 @@
+         return AVERROR_INVALIDDATA;
+     }
  
 +    /*
 +     * Multi-planar capture (NV12M): Y and UV live in two distinct dmabufs, so
@@ -136,7 +140,7 @@
  
      desc->nb_layers = 1;
      layer->nb_planes = 1;
-@@ -460,7 +504,12 @@
+@@ -719,7 +763,12 @@
          format.fmt.pix_mp.height = avctx->coded_height;
          format.fmt.pix_mp.pixelformat = pixelformat;
          format.fmt.pix_mp.plane_fmt[0].sizeimage = buffersize;
@@ -150,7 +154,7 @@
      } else {
          format.fmt.pix.width = avctx->coded_width;
          format.fmt.pix.height = avctx->coded_height;
-@@ -851,7 +900,7 @@
+@@ -1203,7 +1252,7 @@
  static int v4l2_request_buffer_alloc(V4L2RequestContext *ctx, V4L2RequestBuffer *buf, enum v4l2_buf_type type)
  {
      int ret;
@@ -159,7 +163,7 @@
      struct v4l2_create_buffers buffers = {
          .count = 1,
          .memory = V4L2_MEMORY_MMAP,
-@@ -883,10 +932,24 @@
+@@ -1235,10 +1284,24 @@
      }
  
      if (V4L2_TYPE_IS_MULTIPLANAR(type)) {
@@ -188,7 +192,7 @@
          buf->buffer.m.planes = planes;
      } else {
          buf->width = buffers.format.fmt.pix.width;
-@@ -920,19 +983,31 @@
+@@ -1272,19 +1335,31 @@
  
          buf->addr = (uint8_t*)addr;
      } else {
@@ -197,12 +201,16 @@
 -            .index = buf->index,
 -            .flags = O_RDONLY,
 -        };
-+        uint32_t nb_planes = buf->nb_planes ? buf->nb_planes : 1;
- 
+-
 -        ret = ioctl(ctx->video_fd, VIDIOC_EXPBUF, &exportbuffer);
 -        if (ret < 0) {
 -            av_log(ctx, AV_LOG_ERROR, "%s: export buffer %d failed, %s (%d)\n", __func__, buf->index, strerror(errno), errno);
 -            return ret;
+-        }
+-
+-        buf->fd = exportbuffer.fd;
++        uint32_t nb_planes = buf->nb_planes ? buf->nb_planes : 1;
++
 +        /*
 +         * Each V4L2 plane is a separate buffer object, so multiplanar capture
 +         * needs one export per plane (NV12M: Y then UV).
@@ -225,13 +233,11 @@
 +                buf->fd = exportbuffer.fd;
 +            else
 +                buf->fd_plane1 = exportbuffer.fd;
-         }
--
--        buf->fd = exportbuffer.fd;
++        }
      }
  
      av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
-@@ -950,6 +1025,8 @@
+@@ -1302,6 +1377,8 @@
  
      if (buf->fd >= 0)
          close(buf->fd);
@@ -240,13 +246,13 @@
  }
  
  static void v4l2_request_frame_free(void *opaque, uint8_t *data)
-@@ -990,7 +1067,9 @@
+@@ -1342,7 +1419,9 @@
      req = (V4L2RequestDescriptor*)data;
      req->request_fd = -1;
      req->output.fd = -1;
 +    req->output.fd_plane1 = -1;
      req->capture.fd = -1;
 +    req->capture.fd_plane1 = -1;
+     req->capture_queued = 0;
  
      ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
-     if (ret < 0) {
