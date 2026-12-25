@@ -29,6 +29,8 @@
   runCommandLocal,
   udev,
   libdrm,
+  linuxHeaders,
+  python3,
 }:
 
 let
@@ -134,11 +136,41 @@ let
           $(pkg-config --cflags --libs libavcodec libavutil)
         ./check | tee "$out"
       '';
+  # Tests synthétiques d'injection (QBUF/DQBUF/REQUEST_QUEUE/REINIT/timeout/
+  # EINTR/buffer_error/fermeture) exécutés sur les fonctions extraites du
+  # libavcodec/v4l2_request.c patché : le template remplace ioctl/select/close
+  # par des mocks et vérifie les transitions de la machine d'état, notamment
+  # le suivi CAPTURE persistant entre les slices et le nettoyage STREAMOFF.
+  v4l2RequestErrorsTest = stdenv.mkDerivation {
+    pname = "ffmpeg-v4l2request-errors-test";
+    version = "0";
+    inherit (patched) src patches;
+    nativeBuildInputs = [
+      python3
+      linuxHeaders
+    ];
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      python3 ${./tests/test-v4l2-request-errors.py} \
+        --source libavcodec/v4l2_request.c \
+        --template ${./tests/test-v4l2-request-errors-template.c} \
+        --cc ${stdenv.cc}/bin/cc \
+        --linux-headers ${linuxHeaders}/include
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      touch "$out"
+      runHook postInstall
+    '';
+  };
 in
 patched.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     tests = (old.passthru.tests or { }) // {
       inherit hwconfigTest;
+      v4l2RequestErrors = v4l2RequestErrorsTest;
     };
   };
 })

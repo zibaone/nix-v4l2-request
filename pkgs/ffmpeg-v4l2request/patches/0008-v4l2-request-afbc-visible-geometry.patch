@@ -76,18 +76,17 @@ index 639c4a8..42084c5 100644
  static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -398,8 +455,11 @@ static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, stru
-         return -1;
-     }
- 
--    if (last_slice)
-+    if (last_slice) {
+@@ -532,8 +589,10 @@ static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, stru
+     if (last_slice) {
 +        /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
 +        v4l2_request_set_afbc_frame_geometry(avctx, frame);
-         return v4l2_request_set_drm_descriptor(req, &ctx->format);
-+    }
- 
-     return 0;
+         ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
+         if (ret < 0) {
+             ctx->failed = 1;
+             v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
+         }
+         return ret;
+     }
  
 @@ -557,20 +617,20 @@ static int v4l2_request_get_capture_format(V4L2RequestContext *ctx, uint32_t *pi
   *

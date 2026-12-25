@@ -231,7 +231,7 @@
      }
  
      av_log(ctx, AV_LOG_DEBUG, "%s: buf=%p index=%d fd=%d addr=%p width=%u height=%u size=%u\n", __func__,
-@@ -950,6 +1025,8 @@
+@@ -1300,6 +1375,8 @@
  
      if (buf->fd >= 0)
          close(buf->fd);
@@ -240,13 +240,14 @@
  }
  
  static void v4l2_request_frame_free(void *opaque, uint8_t *data)
-@@ -990,7 +1067,9 @@
+@@ -1342,7 +1419,9 @@
      req = (V4L2RequestDescriptor*)data;
      req->request_fd = -1;
      req->output.fd = -1;
 +    req->output.fd_plane1 = -1;
      req->capture.fd = -1;
 +    req->capture.fd_plane1 = -1;
+     req->capture_queued = 0;
  
      ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
      if (ret < 0) {

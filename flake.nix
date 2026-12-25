@@ -123,6 +123,10 @@
         {
           hwconfig = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.hwconfigTest;
 
+          # Harnais synthétique T0–T22 : erreurs V4L2 (EPERM/ENOMEM/buffer_error/
+          # STREAMON/STREAMOFF) injectées sur le v4l2_request.c patché.
+          v4l2-errors = self.packages.${system}.ffmpeg-v4l2request.passthru.tests.v4l2RequestErrors;
+
           # Le chemin AFBC a déjà été compilé hors du binaire sans que rien ne
           # le signale : les fourcc `AS01`/`AS12` viennent d'un uapi que les
           # linux-headers de nixpkgs ne définissent pas, et les entrées de la

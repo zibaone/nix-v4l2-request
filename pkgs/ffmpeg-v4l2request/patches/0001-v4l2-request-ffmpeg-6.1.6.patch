@@ -3206,10 +3206,10 @@ index 0000000..2fdd069
 +}
 diff --git a/libavcodec/v4l2_request.h b/libavcodec/v4l2_request.h
 new file mode 100644
-index 0000000..851f598
+index 0000000..85be374
 --- /dev/null
 +++ b/libavcodec/v4l2_request.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,102 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -3244,10 +3244,19 @@ index 0000000..851f598
 +    struct v4l2_format format;
 +    int timestamp;
 +    /*
-+     * Set when a V4L2 ioctl fails after the driver aborted the session
-+     * (vb2 marks the queues errored and further ioctls return -EPERM).
-+     * Further decodes then fail fast with AVERROR_INVALIDDATA without
-+     * issuing ioctls in a loop. error_logged limits the single error log.
++     * Per-queue STREAMON/STREAMOFF state: set after each STREAMON succeeds
++     * and cleared after its STREAMOFF succeeds. Separate states avoid
++     * retrying STREAMOFF on an already stopped queue (VB2 returns -EINVAL).
++     */
++    int output_streaming;
++    int capture_streaming;
++    /*
++     * Set when a V4L2 ioctl fails or the request cannot be cleaned up.
++     * The context is terminal for its lifetime: an FFmpeg flush does not
++     * reset the V4L2 queues, so only a new decoder context
++     * (ff_v4l2_request_init()) clears this state. Further decodes fail
++     * fast with AVERROR_INVALIDDATA without issuing ioctls in a loop.
++     * error_logged limits the single error log per context.
 +     */
 +    int failed;
 +    int error_logged;
@@ -3270,6 +3279,12 @@ index 0000000..851f598
 +    int request_fd;
 +    V4L2RequestBuffer output;
 +    V4L2RequestBuffer capture;
++    /*
++     * CAPTURE is queued once on the first slice without a request_fd and
++     * stays queued across slices until the last slice is dequeued. This
++     * state belongs to the descriptor, not to a single queue_decode() call.
++     */
++    int capture_queued;
 +} V4L2RequestDescriptor;
 +
 +uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame);
@@ -3297,6 +3312,7 @@ index 0000000..851f598
 +int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
 +
 +#endif /* AVCODEC_V4L2_REQUEST_H */
+
 diff --git a/libavcodec/v4l2_request_h264.c b/libavcodec/v4l2_request_h264.c
 new file mode 100644
 index 0000000..33790c9
