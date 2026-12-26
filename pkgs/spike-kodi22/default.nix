@@ -33,8 +33,29 @@
   ninja,
   swig,
   libxslt,
+  fetchurl,
 }:
 let
+  # Archives internes de Kodi 22 (`tools/depends/target/libdvd*/LIBDVD*-VERSION`)
+  # : en sandbox Nix le reseau est interdit, `BUILD_DEP_TARGET` les telecharge
+  # via DownloadWithRetry.cmake. On les prefetch hors sandbox avec les SHA512
+  # exacts du VERSION file, puis on pointe `*_FULL_URL` en `file://` (non
+  # re-ecrit par `get_filename_component(... ABSOLUTE)` de ModuleHelpers.cmake).
+  dvdArchives = {
+    libdvdcss = fetchurl {
+      url = "https://mirrors.kodi.tv/build-deps/sources/libdvdcss-1.5.0.tar.bz2";
+      hash = "sha512-Q5+9na5guaEU00KaGXA0eMc06FJaxoUtpvBfctnKRMoKxeh0q2oQAX5/MYafzSnwHRvBVsTwMxtOSr2Y7C+VzQ==";
+    };
+    libdvdread = fetchurl {
+      url = "https://mirrors.kodi.tv/build-deps/sources/libdvdread-7.0.1.tar.bz2";
+      hash = "sha512-tTkKGsuP324kGI+SWRmesP7y3UszJEe6K/pXH5/Aw7+tAMHSeouIBhgKhTwEqBi3gC0wdf94cULBoXWteYxqPQ==";
+    };
+    libdvdnav = fetchurl {
+      url = "https://mirrors.kodi.tv/build-deps/sources/libdvdnav-7.0.0.tar.bz2";
+      hash = "sha512-jRLUduNS3vlxbsvXuhhKcN2brofc3mabhkeg75rBmR9hfJkYwEPhWes1MwLEzFD7cbxZHOrrodO51Hr3f6cscQ==";
+    };
+  };
+
   # fetchzip (et non fetchurl) : nixpkgs `unwrapped.nix` construit son outil
   # JsonSchemaBuilder avec `sourceRoot = "${src.name}/tools/depends/native/..."`
   # et `src.name == "source"`, donc `src` doit etre une archive deja decompressee.
@@ -262,5 +283,10 @@ in
     # deux bibliotheques depuis l'output `out` de libxslt.
     "-DLIBXSLT_LIBRARY=${lib.getLib libxslt}/lib/libxslt.so"
     "-DLIBXSLT_EXSLT_LIBRARY=${lib.getLib libxslt}/lib/libexslt.so"
+    # Archives internes libdvd* en file:// (aucun reseau en sandbox) ;
+    # *_FULL_URL n'est pas transforme par get_filename_component(... ABSOLUTE).
+    "-DLIBDVDCSS_FULL_URL=file://${dvdArchives.libdvdcss}"
+    "-DLIBDVDREAD_FULL_URL=file://${dvdArchives.libdvdread}"
+    "-DLIBDVDNAV_FULL_URL=file://${dvdArchives.libdvdnav}"
   ];
 }))

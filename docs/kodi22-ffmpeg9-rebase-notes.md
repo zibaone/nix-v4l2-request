@@ -411,3 +411,23 @@ Correctif (tour 1/2, spike uniquement,
 `-DLIBXSLT_EXSLT_LIBRARY=${lib.getLib libxslt}/lib/libexslt.so` dans
 `cmakeFlags` (output `out` de libxslt, qui contient les `.so`).
 
+### 5.3 Deuxieme bloquant de closure : telechargements libdvd* en sandbox
+
+`kodi22-x86-build5.log` : `-- Packing curial.xbt ...` puis
+`[104/1924] Fetching libdvdcss-1.5.0.tar.bz2` et
+`Download of https://mirrors.kodi.tv/build-deps/sources/libdvdcss-1.5.0.tar.bz2
+failed ("Could not resolve hostname")` (5 essais, `FAILED: ... download-retry`).
+Kodi 22 construit `libdvdcss`/`libdvdread`/`libdvdnav` en interne via
+`FindLibDvd{CSS,Read,Nav}.cmake` → `BUILD_DEP_TARGET()` →
+`DownloadWithRetry.cmake`, reseau interdit en sandbox Nix. Les drapeaux
+`-Dlibdvdcss_URL=...` de `kodi-gbm` 21.3 sont ignores par Kodi 22 (CMake les
+signale « not used by the project »).
+
+Correctif (tour 2/2, `pkgs/spike-kodi22/default.nix:36-56,286-290`) : les 3
+archives sont prefetch hors sandbox par `fetchurl` avec les SHA512 exacts de
+`tools/depends/target/libdvd*/LIBDVD*-VERSION` (1.5.0 / 7.0.1 / 7.0.0), puis
+`-DLIBDVDCSS_FULL_URL=file://…`, `-DLIBDVDREAD_FULL_URL=file://…`,
+`-DLIBDVDNAV_FULL_URL=file://…` (la branche `*_FULL_URL` de
+`ModuleHelpers.cmake:238` n'est pas re-ecrite par
+`get_filename_component(... ABSOLUTE)`, contrairement a `*_URL`).
+
