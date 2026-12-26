@@ -437,6 +437,8 @@ Apres ce correctif, `kodi22-x86-build6.log` atteint **1924/1924**
 dependances internes libdvd*) puis echoue uniquement dans `checkPhase` :
 `make: *** No rule to make target 'kodi-test'. Stop.` (cible heredee de
 `kodi-gbm` 21.3, absente du build CMake/Ninja 22). Correctif final
-(`pkgs/spike-kodi22/default.nix:293-298`) : `doCheck = false;` dans le spike
-uniquement ; les gardes restent couvertes par `checks.*.ffmpeg9-*` et `postPatch`.
+(`pkgs/spike-kodi22/default.nix:293-303`) : neutraliser
+uniquement `checkPhase` (tout en gardant `doCheck = true`, sinon
+`nativeCheckInputs` / `gtest` disparait et `FindGtest.cmake:75` echoue au
+configure). Les gardes restent couvertes par `checks.*.ffmpeg9-*` et `postPatch`.
 

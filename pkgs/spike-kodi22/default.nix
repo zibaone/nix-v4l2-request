@@ -292,7 +292,13 @@ in
 
   # `kodi-gbm` 21.3 herite un checkPhase `make kodi-test` ; la cible n'existe
   # plus dans le build CMake/Ninja de Kodi 22 (`make: *** No rule to make
-  # target 'kodi-test'. Stop.` apres 1924/1924 compile/link reussis). Les
-  # gardes du spike sont verifiees par les checks ffmpeg9-* et les postPatch.
-  doCheck = false;
+  # target 'kodi-test'. Stop.` apres 1924/1924 compile/link reussis). On
+  # neutrise UNIQUEMENT checkPhase en conservant `doCheck = true` : mettre
+  # `doCheck = false` retirerait `nativeCheckInputs` (gtest) de
+  # nativeBuildInputs et ferait echouer FindGtest.cmake:75 au configure.
+  # Les gardes restent couvertes par `checks.*.ffmpeg9-*` et les postPatch.
+  checkPhase = ''
+    runHook preCheck
+    runHook postCheck
+  '';
 }))
