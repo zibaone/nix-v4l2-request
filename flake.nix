@@ -238,6 +238,16 @@
             echo ${self.packages.${system}.kodi-kiosk-wayland.drvPath} >> $out
           '';
 
+          # En-têtes @@ de la série Kodi : recalculés sur le contenu réel des
+          # hunks (0018–0020 inclus), sans compter les lignes `--- `/`+++ `
+          # du fichier suivant comme corps du dernier hunk.
+          kodi-patch-headers =
+            pkgs.runCommand "check-kodi-patch-headers" { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                set -euo pipefail
+                python3 ${self}/pkgs/kodi/check-patch-hunks.py ${self}/pkgs/kodi/patches | tee $out
+              '';
+
           # Formatage : `nix flake check` devient le seul gate à retenir.
           # `self` plutôt que `./.` pour que le chemin soit celui du dépôt
           # évalué, pas du répertoire courant.
