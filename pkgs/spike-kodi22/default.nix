@@ -32,6 +32,7 @@
   meson,
   ninja,
   swig,
+  libxslt,
 }:
 let
   # fetchzip (et non fetchurl) : nixpkgs `unwrapped.nix` construit son outil
@@ -254,5 +255,12 @@ in
   # l'instance nixpkgs (sinon ~4000 paquets de la closure seraient reconstruits).
   cmakeFlags = builtins.filter (f: !lib.hasPrefix "-DSWIG_EXECUTABLE=" f) (old.cmakeFlags or [ ]) ++ [
     "-DSWIG_EXECUTABLE=${swig}/bin/swig"
+    # `libxslt-config.cmake` (libxslt 1.1.45 dev) resout PACKAGE_PREFIX_DIR
+    # sur le output -dev, qui ne contient pas libxslt.so :
+    # `find_library(LIBXSLT_LIBRARY ... NO_DEFAULT_PATH)` retourne
+    # LIBXSLT_LIBRARY-NOTFOUND et ninja echoue sur kodi.bin. On fournit les
+    # deux bibliotheques depuis l'output `out` de libxslt.
+    "-DLIBXSLT_LIBRARY=${lib.getLib libxslt}/lib/libxslt.so"
+    "-DLIBXSLT_EXSLT_LIBRARY=${lib.getLib libxslt}/lib/libexslt.so"
   ];
 }))

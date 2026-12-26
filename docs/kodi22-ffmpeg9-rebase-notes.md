@@ -391,3 +391,23 @@ Remplacement local (sans toucher au pin global ni aux paquets livres) :
   **2 derivations a construire** (`ffmpeg9-v4l2request-spike` pour le nouveau
   `postPatch`, `kodi-22-spike`), contre ~4000 ; `nixfmt --check` : `EXIT=0`.
 
+### 5.2 Premier bloquant de closure apres SWIG 4.5.1 : `LIBXSLT_LIBRARY-NOTFOUND`
+
+`nix build -L .#packages.x86_64-linux.kodi-22-spike` sur le configure SWIG
+4.5.1 : `-- XSLT enabled: Yes`, `configurePhase` reussi (85.8 s), puis
+`ninja: error: 'LIBXSLT_LIBRARY-NOTFOUND', needed by 'kodi.bin', missing and
+no known rule to make it` (`kodi22-x86-build4.log:9345`).
+
+Cause : `libxslt-1.1.45-dev/lib/cmake/libxslt/libxslt-config.cmake` calcule
+`PACKAGE_PREFIX_DIR` depuis le output `-dev` (qui n'a que `cmake/` et
+`pkgconfig/`), puis `find_library(LIBXSLT_LIBRARY NAMES xslt HINTS
+${LIBXSLT_LIBRARY_DIR} NO_DEFAULT_PATH)` → `LIBXSLT_LIBRARY-NOTFOUND`.
+`FindXSLT.cmake:88` cree l'alias `kodi::XSLT` vers `LibXslt::LibXslt`, ce qui
+propage le chemin invalide a `kodi.bin`.
+
+Correctif (tour 1/2, spike uniquement,
+`pkgs/spike-kodi22/default.nix:35,256-266`) : `libxslt` ajoute aux arguments,
+`-DLIBXSLT_LIBRARY=${lib.getLib libxslt}/lib/libxslt.so` et
+`-DLIBXSLT_EXSLT_LIBRARY=${lib.getLib libxslt}/lib/libexslt.so` dans
+`cmakeFlags` (output `out` de libxslt, qui contient les `.so`).
+
