@@ -431,3 +431,12 @@ archives sont prefetch hors sandbox par `fetchurl` avec les SHA512 exacts de
 `ModuleHelpers.cmake:238` n'est pas re-ecrite par
 `get_filename_component(... ABSOLUTE)`, contrairement a `*_URL`).
 
+Apres ce correctif, `kodi22-x86-build6.log` atteint **1924/1924**
+(`[1924/1924] Linking CXX executable kodi.bin`, `buildPhase completed in
+16 minutes 10 seconds`, y compris `build/swig/libpython_binding.a` et les 3
+dependances internes libdvd*) puis echoue uniquement dans `checkPhase` :
+`make: *** No rule to make target 'kodi-test'. Stop.` (cible heredee de
+`kodi-gbm` 21.3, absente du build CMake/Ninja 22). Correctif final
+(`pkgs/spike-kodi22/default.nix:293-298`) : `doCheck = false;` dans le spike
+uniquement ; les gardes restent couvertes par `checks.*.ffmpeg9-*` et `postPatch`.
+

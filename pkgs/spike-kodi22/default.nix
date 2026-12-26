@@ -289,4 +289,10 @@ in
     "-DLIBDVDREAD_FULL_URL=file://${dvdArchives.libdvdread}"
     "-DLIBDVDNAV_FULL_URL=file://${dvdArchives.libdvdnav}"
   ];
+
+  # `kodi-gbm` 21.3 herite un checkPhase `make kodi-test` ; la cible n'existe
+  # plus dans le build CMake/Ninja de Kodi 22 (`make: *** No rule to make
+  # target 'kodi-test'. Stop.` apres 1924/1924 compile/link reussis). Les
+  # gardes du spike sont verifiees par les checks ffmpeg9-* et les postPatch.
+  doCheck = false;
 }))
