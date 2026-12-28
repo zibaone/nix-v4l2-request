@@ -79,6 +79,7 @@ in
     ./patches/0010-drmprime-10bits-large-vers-gles.patch
     ./kodi22-patches/0011-drmprime-fence-de-flip.patch
     ./kodi22-patches/0012-gbm-gui-blocking-fence.patch
+    ./kodi22-patches/0021-estuary-lowercase-homemenu-ids.patch
     ./patches/0013-drmprime-afbc-mode-par-flux.patch
     ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ./patches/0016-pool-rendu-12.patch
