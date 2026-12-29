@@ -61,6 +61,15 @@ let
       # max slices, 800 ») avant la moindre image. Aligner l'array sur la
       # capacité réelle du driver.
       ./patches/0004-v4l2-request-hevc-max-slices.patch
+      # 0005 : récupération d'une session V4L2 avortée par le pilote.
+      # Sur H.264, meson-amvdec rend une image incomplète en
+      # VB2_BUF_STATE_ERROR puis appelle codec_h264_multi_abort() ; le contexte
+      # passe en `failed` et reste figé jusqu'à un changement de chaîne. Le
+      # nouveau ff_v4l2_request_recover() ferme et réinitialise la session une
+      # fois sur l'IDR suivant, avec un nombre borné de tentatives : l'anti-boucle
+      # EPERM de 0001 est conservé : pas de requête decode ni d'ioctl hors
+      # de cette reprise bornée tant que failed est positionné.
+      ./patches/0005-v4l2-request-idr-recovery.patch
     ];
 
     configureFlags = (old.configureFlags or [ ]) ++ [

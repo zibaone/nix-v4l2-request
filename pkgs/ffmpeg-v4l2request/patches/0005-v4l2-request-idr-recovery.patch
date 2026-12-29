@@ -1,0 +1,152 @@
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -1118,6 +1118,72 @@
+     return ret;
+ }
+ 
++/*
++ * Restart a failed V4L2 session from a clean decoder state. Called only on a
++ * new keyframe and bounded to a small number of attempts per decoder instance,
++ * so an ioctl failure never turns into an unbounded retry loop. Until the
++ * restart succeeds, decodes keep failing fast with AVERROR_INVALIDDATA
++ * (consumed by Kodi AddData); the recovery itself releases the broken queues.
++ */
++#define V4L2_REQUEST_MAX_RECOVER 3
++
++int ff_v4l2_request_recover(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    int ret;
++
++    if (!ctx->failed)
++        return 0;
++    if (!ctx->reinit || ctx->recover_attempts >= V4L2_REQUEST_MAX_RECOVER)
++        return AVERROR_INVALIDDATA;
++
++    ctx->recover_attempts++;
++    av_log(avctx, AV_LOG_WARNING,
++           "%s: restarting V4L2 session after error (attempt %d/%d)\n",
++           __func__, ctx->recover_attempts, V4L2_REQUEST_MAX_RECOVER);
++    ff_v4l2_request_uninit(avctx);
++    ret = ctx->reinit(avctx);
++    if (ret < 0) {
++        av_log(avctx, AV_LOG_ERROR,
++               "%s: restart failed (%d); staying in failed state\n",
++               __func__, ret);
++        ctx->failed = 1;
++        return AVERROR_INVALIDDATA;
++    }
++    return 0;
++}
++
++/*
++ * Replace the in-flight frame descriptor after a session restart. The pool
++ * flush in ff_v4l2_request_uninit() only releases idle descriptors; the
++ * current frame still holds request_fd/output.fd/capture.fd and buffer indices
++ * belonging to the closed video_fd/media_fd, so it must be rebound before the
++ * first IDR is submitted on the new session.
++ */
++int ff_v4l2_request_rebind_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    AVHWFramesContext *hwfc;
++    AVBufferRef *ref;
++
++    if (!avctx || !frame || !avctx->hw_frames_ctx)
++        return AVERROR(EINVAL);
++
++    hwfc = (AVHWFramesContext*)avctx->hw_frames_ctx->data;
++    if (!hwfc || !hwfc->pool)
++        return AVERROR(EINVAL);
++
++    ref = av_buffer_pool_get(hwfc->pool);
++    if (!ref)
++        return AVERROR(ENOMEM);
++
++    av_buffer_unref(&frame->buf[0]);
++    frame->buf[0] = ref;
++    frame->data[0] = ref->data;
++    frame->format = AV_PIX_FMT_DRM_PRIME;
++
++    return 0;
++}
++
+ int ff_v4l2_request_uninit(AVCodecContext *avctx)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+--- a/libavcodec/v4l2_request.h
++++ b/libavcodec/v4l2_request.h
+@@ -48,6 +48,13 @@
+      */
+     int failed;
+     int error_logged;
++    /*
++     * Optional codec-specific reinitialization used by
++     * ff_v4l2_request_recover() to restart the V4L2 session on a new keyframe
++     * instead of leaving the decoder frozen until a channel change.
++     */
++    int (*reinit)(AVCodecContext *avctx);
++    int recover_attempts;
+ } V4L2RequestContext;
+ 
+ typedef struct V4L2RequestBuffer {
+@@ -105,6 +112,9 @@
+ 
+ int ff_v4l2_request_init(AVCodecContext *avctx, uint32_t pixelformat, uint32_t buffersize, struct v4l2_ext_control *control, int count);
+ 
++int ff_v4l2_request_recover(AVCodecContext *avctx);
++int ff_v4l2_request_rebind_frame(AVCodecContext *avctx, AVFrame *frame);
++
+ int ff_v4l2_request_uninit(AVCodecContext *avctx);
+ 
+ int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
+--- a/libavcodec/v4l2_request_h264.c
++++ b/libavcodec/v4l2_request_h264.c
+@@ -208,10 +208,23 @@
+                                          av_unused uint32_t size)
+ {
+     const H264Context *h = avctx->priv_data;
++    V4L2RequestContextH264 *ctx = avctx->internal->hwaccel_priv_data;
+     const PPS *pps = h->ps.pps;
+     const SPS *sps = h->ps.sps;
+     const H264SliceContext *sl = &h->slice_ctx[0];
+-    V4L2RequestControlsH264 *controls = h->cur_pic_ptr->hwaccel_picture_private;
++    V4L2RequestControlsH264 *controls;
++
++    /* A V4L2 session aborted by the driver can only be restarted at an IDR. */
++    if (ctx->base.failed && h->picture_idr) {
++        if (ff_v4l2_request_recover(avctx) < 0)
++            return AVERROR_INVALIDDATA;
++        if (ff_v4l2_request_rebind_frame(avctx, h->cur_pic_ptr->f) < 0) {
++            ctx->base.failed = 1;
++            return AVERROR_INVALIDDATA;
++        }
++    }
++
++    controls = h->cur_pic_ptr->hwaccel_picture_private;
+ 
+     fill_sps(&controls->sps, h);
+     fill_pps(&controls->pps, h);
+@@ -424,6 +437,7 @@
+ static int v4l2_request_h264_init(AVCodecContext *avctx)
+ {
+     const H264Context *h = avctx->priv_data;
++    V4L2RequestContextH264 *ctx = avctx->internal->hwaccel_priv_data;
+     struct v4l2_ctrl_h264_sps sps;
+     int ret;
+ 
+@@ -441,7 +455,14 @@
+     if (ret)
+         return ret;
+ 
+-    return v4l2_request_h264_set_controls(avctx);
++    ret = v4l2_request_h264_set_controls(avctx);
++    if (ret) {
++        ff_v4l2_request_uninit(avctx);
++        return ret;
++    }
++
++    ctx->base.reinit = v4l2_request_h264_init;
++    return 0;
+ }
+ 
+ const FFHWAccel ff_h264_v4l2request_hwaccel = {
