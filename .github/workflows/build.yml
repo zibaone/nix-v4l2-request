@@ -263,15 +263,20 @@ jobs:
         run: nix build -L .#checks.x86_64-linux.formatting
 
   # Spike Kodi 22 + FFmpeg 9 (NON PROMU) : construit réellement le paquet
-  # aarch64 sur runner ARM natif, uniquement sur la branche spike. Les jobs
-  # ci-dessus évaluent `kodi-22-spike` via `nix flake check` mais ne le
-  # compilent pas : un CI vert ne prouvait pas que la closure du spike tient.
-  # Aucune publication au cache, aucun paquet livré (21.3 / FFmpeg 6.1.6)
-  # n'est modifié ni reconstruit par ce job.
+  # aarch64 sur runner ARM natif, sur la branche spike historique et les
+  # branches fix/kodi22-* (canary .28). Les jobs ci-dessus évaluent
+  # `kodi-22-spike` via `nix flake check` mais ne le compilent pas : un CI
+  # vert ne prouvait pas que la closure du spike tient. Publication explicite
+  # au cache pour que le poste ne recompile pas 2–4 h sous qemu ; aucun
+  # paquet livré (21.3 / FFmpeg 6.1.6) n'est modifié ni reconstruit.
   spike-kodi22-aarch64:
-    if: github.ref == 'refs/heads/spike/kodi22-ffmpeg9-rebase-20261225'
+    if: >-
+      github.ref == 'refs/heads/spike/kodi22-ffmpeg9-rebase-20261225' ||
+      startsWith(github.ref, 'refs/heads/fix/kodi22-') ||
+      github.ref == 'refs/heads/ci/kodi22-spike-cache' ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -307,7 +312,47 @@ jobs:
       - name: Build kodi-22-spike (aarch64, chronométré)
         run: |
           s=$(date +%s)
+          nix build -L .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike
           nix build -L .#packages.aarch64-linux.kodi-22-spike
           d=$(( $(date +%s) - s ))
           echo "| kodi-22-spike | ${d}s |" | tee -a "$GITHUB_STEP_SUMMARY"
           nix path-info -S .#packages.aarch64-linux.kodi-22-spike | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Publication explicite (le daemon de cachix-action ne prouve pas qu'il
+      # a poussé les chemins ; cf. run 39595259213). Uniquement pour les
+      # branches du dépôt : sur une PR de fork, les secrets sont absents.
+      - name: Publier le spike Kodi 22 / FFmpeg 9 au cache (explicite)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHE: ${{ vars.CACHIX_CACHE || 'nixelec' }}
+        run: |
+          set -euo pipefail
+          files=(
+            .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike
+            .#packages.aarch64-linux.kodi-22-spike
+          )
+          mapfile -t paths < <(nix path-info -r "${files[@]}")
+          for f in "${files[@]}"; do
+            while IFS= read -r p; do
+              paths+=("$p")
+            done < <(nix-store -q --outputs "$(nix eval --raw "$f.drvPath")")
+          done
+          cachix push "$CACHE" "${paths[@]}"
+          echo "— contrôle des sorties attendues —"
+          for f in "${files[@]}"; do
+            for p in $(nix-store -q --outputs "$(nix eval --raw "$f.drvPath")"); do
+              h=$(basename "$p" | cut -c1-32)
+              code=$(curl -s -o /dev/null -w '%{http_code}' "https://${CACHE}.cachix.org/$h.narinfo")
+              echo "$code  $(basename "$p")"
+              test "$code" = "200"
+            done
+          done
+          for p in "${paths[@]}"; do
+            [ -n "$p" ] || continue
+            if ! nix store ls --store "https://${CACHE}.cachix.org" "$p" >/dev/null 2>&1; then
+              continue
+            fi
+            name="arm64-kodi22-$(basename "$p" | cut -c34- | tr -d ' ')"
+            cachix pin "$CACHE" "$name" "$p" --keep-days 14
+          done
