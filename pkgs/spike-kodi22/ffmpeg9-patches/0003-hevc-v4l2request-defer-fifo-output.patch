@@ -1,16 +1,27 @@
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -560,6 +560,7 @@
+     // index in pkt.nals of the NAL unit after which we can call
+     // ff_thread_finish_setup()
+     unsigned finish_setup_nal_idx;
++    int defer_output; /* sortie FIFO reportee apres end_frame (HEVC v4l2request 10 bits) */
+ 
+     int is_nalff;           ///< this flag is != 0 if bitstream is encapsulated
+                             ///< as a format defined in 14496-15
 --- a/libavcodec/hevc/hevcdec.c
 +++ b/libavcodec/hevc/hevcdec.c
-@@ -48,6 +48,9 @@
+@@ -48,6 +48,10 @@
  #include "libavcodec/golomb.h"
  #include "libavcodec/h274.h"
  #include "libavcodec/hwaccel_internal.h"
 +#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
 +#include "libavcodec/hwaccels.h"
++#include "libavcodec/v4l2_request.h"
 +#endif
  #include "libavcodec/hwconfig.h"
  #include "libavcodec/internal.h"
  #include "libavcodec/profiles.h"
-@@ -3375,11 +3378,25 @@
+@@ -3375,11 +3379,25 @@
  
      s->cur_frame->f->pict_type = 3 - s->sh.slice_type;
  
@@ -41,7 +52,7 @@
  
      if (s->avctx->hwaccel) {
          AVCodecInternal *avci = s->avctx->internal;
-@@ -3396,12 +3413,13 @@
+@@ -3396,12 +3414,13 @@
      if (l == &s->layers[0])
          s->finish_setup_nal_idx = find_finish_setup_nal(s);
  
@@ -56,7 +67,7 @@
      if (l->cur_frame)
          ff_hevc_unref_frame(l->cur_frame, ~0);
      l->cur_frame = NULL;
-@@ -3696,6 +3714,9 @@
+@@ -3696,6 +3715,9 @@
  
  static int decode_nal_units(HEVCContext *s, const uint8_t *buf, int length)
  {
@@ -66,7 +77,7 @@
      int ret = 0;
      int eos_at_start = 1;
      int flags = (H2645_FLAG_IS_NALFF * !!s->is_nalff) | H2645_FLAG_SMALL_PADDING;
-@@ -3798,12 +3819,34 @@
+@@ -3798,12 +3820,34 @@
          if (!l->cur_frame)
              continue;
  
