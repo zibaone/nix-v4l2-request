@@ -1,0 +1,42 @@
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -1,3 +1,4 @@
++#include "utils/log.h"
+ /*
+  *  Copyright (C) 2017-2018 Team Kodi
+  *  This file is part of Kodi - https://kodi.tv
+@@ -561,6 +562,14 @@
+   pVideoPicture->m_yOffset = m_pFrame->crop_top;
+   pVideoPicture->m_rightOffset = m_pFrame->crop_right;
+   pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;
++  static int afbc_diag_frame_n = 0;
++  if (afbc_diag_frame_n++ < 24) {
++    CLog::Log(LOGWARNING, "AFBC-DIAG KODI frame dims={}x{} crop_l={} t={} r={} b={} pixfmt={}",
++            pVideoPicture->iWidth, pVideoPicture->iHeight,
++            pVideoPicture->m_xOffset, pVideoPicture->m_yOffset,
++            pVideoPicture->m_rightOffset, pVideoPicture->m_bottomOffset,
++            m_pFrame->format);
++  }
+ 
+   double aspect_ratio = 0;
+   AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -1,3 +1,4 @@
++#include "utils/log.h"
+ /*
+  *  Copyright (C) 2017-2018 Team Kodi
+  *  This file is part of Kodi - https://kodi.tv
+@@ -251,6 +252,12 @@
+   m_DRM->AddProperty(plane, "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+   m_DRM->AddProperty(plane, "SRC_X", buffer->GetXOffset() << 16);
+   m_DRM->AddProperty(plane, "SRC_Y", buffer->GetYOffset() << 16);
++  static int afbc_diag_plane_n = 0;
++  if (afbc_diag_plane_n++ < 24) {
++    CLog::Log(LOGWARNING, "AFBC-DIAG KODI SRC_Y={} offset={} fb={} w={} h={}",
++            buffer->GetYOffset() << 16, buffer->GetYOffset(), m_fb_id,
++            buffer->GetWidth(), buffer->GetHeight());
++  }
+   m_DRM->AddProperty(plane, "SRC_W", buffer->GetWidth() << 16);
+   m_DRM->AddProperty(plane, "SRC_H", buffer->GetHeight() << 16);
+   m_DRM->AddProperty(plane, "CRTC_X", static_cast<int32_t>(destRect.x1) & ~1);
