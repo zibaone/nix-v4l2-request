@@ -59,8 +59,8 @@
 +    /* Pour les formats materiels, frame->width/height decrivent deja la
 +       fenetre visible ; crop_top est un decalage dans la surface et
 +       crop_bottom le padding sous la fenetre. */
-+    visible_w = w;
-+    visible_h = h;
++    visible_w = w - frame->crop_left - frame->crop_right;
++    visible_h = h - frame->crop_top - frame->crop_bottom;
 +
 +    ret = av_dict_set_int(&frame->metadata, "lavc.v4l2request.as01.fb_width",
 +                          bounds.r.width, 0);
@@ -73,8 +73,8 @@
 +
 +    frame->width       = bounds.r.width;
 +    frame->height      = bounds.r.height;
-+    frame->crop_left   = compose.r.left;
-+    frame->crop_top    = compose.r.top;
++    frame->crop_left  += compose.r.left;
++    frame->crop_top   += compose.r.top;
 +    frame->crop_right  = bounds.r.width - frame->crop_left - visible_w;
 +    frame->crop_bottom = bounds.r.height - frame->crop_top - visible_h;
 +    return 0;

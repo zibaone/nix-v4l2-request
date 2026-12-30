@@ -1,19 +1,20 @@
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
-@@ -29,6 +29,10 @@
+@@ -28,6 +28,11 @@
+ #include "windowing/gbm/drm/DRMUtils.h"
+ #endif
  
- extern "C"
- {
 +#include <charconv>
 +#include <cstring>
 +#include <drm_fourcc.h>
++#include <system_error>
 +
+ extern "C"
+ {
  #include <libavcodec/avcodec.h>
- #include <libavutil/error.h>
- #include <libavutil/imgutils.h>
-@@ -562,6 +566,55 @@
-   pVideoPicture->m_rightOffset = m_pFrame->crop_right;
-   pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;
+@@ -571,6 +576,54 @@
+             m_pFrame->format);
+   }
  
 +  /* HEVC AFBC AS01 : la surface du framebuffer est transmise par FFmpeg en
 +   * metadonnees (COMPOSE_BOUNDS) et le descripteur DRM porte le modifier
@@ -54,8 +55,7 @@
 +          m_pFrame->crop_top < height && m_pFrame->crop_bottom < height - m_pFrame->crop_top)
 +      {
 +        pVideoPicture->iWidth = width - m_pFrame->crop_left - m_pFrame->crop_right;
-+        pVideoPicture->iHeight =
-+            height - m_pFrame->crop_top - m_pFrame->crop_bottom;
++        pVideoPicture->iHeight = height - m_pFrame->crop_top - m_pFrame->crop_bottom;
 +        pVideoPicture->m_rightOffset =
 +            fbWidth - pVideoPicture->m_xOffset - pVideoPicture->iWidth;
 +        pVideoPicture->m_bottomOffset =
@@ -67,7 +67,7 @@
    double aspect_ratio = 0;
    AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
    if (pixel_aspect.num)
-@@ -698,13 +751,14 @@
+@@ -707,13 +760,14 @@
      return VC_ERROR;
    }
  
@@ -102,7 +102,7 @@
    virtual bool IsValid() const;
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
-@@ -100,7 +100,8 @@
+@@ -101,7 +101,8 @@
    }
  
    const auto identity =
@@ -112,7 +112,7 @@
    if (!identity)
    {
      buffer->ReleaseDescriptor();
-@@ -182,10 +183,8 @@
+@@ -183,10 +184,8 @@
      // Le tampon decode couvre la zone codee entiere : on ajoute les quatre
      // marges de crop a la taille visible avant de creer le framebuffer.
      ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(),
