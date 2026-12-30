@@ -1,0 +1,111 @@
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -560,6 +560,7 @@
+     // index in pkt.nals of the NAL unit after which we can call
+     // ff_thread_finish_setup()
+     unsigned finish_setup_nal_idx;
++    int defer_output; /* sortie FIFO reportee apres end_frame (HEVC v4l2request 10 bits) */
+ 
+     int is_nalff;           ///< this flag is != 0 if bitstream is encapsulated
+                             ///< as a format defined in 14496-15
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -48,6 +48,9 @@
+ #include "libavcodec/golomb.h"
+ #include "libavcodec/h274.h"
+ #include "libavcodec/hwaccel_internal.h"
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++#include "libavcodec/hwaccels.h"
++#endif
+ #include "libavcodec/hwconfig.h"
+ #include "libavcodec/internal.h"
+ #include "libavcodec/profiles.h"
+@@ -3375,11 +3378,23 @@
+ 
+     s->cur_frame->f->pict_type = 3 - s->sh.slice_type;
+ 
+-    ret = ff_hevc_output_frames(s, s->layers_active_decode, s->layers_active_output,
+-                                sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics,
+-                                sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering, 0);
+-    if (ret < 0)
+-        goto fail;
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++    /* Sur HEVC V4L2 Request 10 bits, l'image en cours n'est finalisee
++       (crop_top AFBC) qu'apres end_frame() : reporter la passe de sortie
++       et la publication du DPB a la fin de decode_nal_units(). */
++    s->defer_output = (s->avctx->hwaccel == &ff_hevc_v4l2request_hwaccel.p &&
++                       sps->bit_depth == 10);
++    if (s->defer_output)
++        ret = 0;
++    else
++#endif
++    {
++        ret = ff_hevc_output_frames(s, s->layers_active_decode, s->layers_active_output,
++                                    sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics,
++                                    sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering, 0);
++        if (ret < 0)
++            goto fail;
++    }
+ 
+     if (s->avctx->hwaccel) {
+         AVCodecInternal *avci = s->avctx->internal;
+@@ -3396,12 +3411,13 @@
+     if (l == &s->layers[0])
+         s->finish_setup_nal_idx = find_finish_setup_nal(s);
+ 
+-    if (nal_idx >= s->finish_setup_nal_idx)
++    if (!s->defer_output && nal_idx >= s->finish_setup_nal_idx)
+         ff_thread_finish_setup(s->avctx);
+ 
+     return 0;
+ 
+ fail:
++    s->defer_output = 0;
+     if (l->cur_frame)
+         ff_hevc_unref_frame(l->cur_frame, ~0);
+     l->cur_frame = NULL;
+@@ -3696,6 +3712,9 @@
+ 
+ static int decode_nal_units(HEVCContext *s, const uint8_t *buf, int length)
+ {
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++    const HEVCSPS *deferred_sps = NULL;
++#endif
+     int ret = 0;
+     int eos_at_start = 1;
+     int flags = (H2645_FLAG_IS_NALFF * !!s->is_nalff) | H2645_FLAG_SMALL_PADDING;
+@@ -3798,12 +3817,34 @@
+         if (!l->cur_frame)
+             continue;
+ 
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++        if (l->cur_frame->pps)
++            deferred_sps = l->cur_frame->pps->sps;
++#endif
+         if (ret >= 0)
+             ret = hevc_frame_end(s, l);
+ 
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_report(&l->cur_frame->tf, INT_MAX);
++
++        if (ret < 0 && s->defer_output)
++            ff_hevc_unref_frame(l->cur_frame, ~0);
++    }
++
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++    if (s->defer_output) {
++        s->defer_output = 0;
++        if (ret >= 0 && deferred_sps) {
++            int out_ret = ff_hevc_output_frames(s, s->layers_active_decode,
++                                                s->layers_active_output,
++                                                deferred_sps->temporal_layer[deferred_sps->max_sub_layers - 1].num_reorder_pics,
++                                                deferred_sps->temporal_layer[deferred_sps->max_sub_layers - 1].max_dec_pic_buffering, 0);
++            if (out_ret < 0)
++                ret = out_ret;
++        }
++        ff_thread_finish_setup(s->avctx);
+     }
++#endif
+ 
+     return ret;
+ }

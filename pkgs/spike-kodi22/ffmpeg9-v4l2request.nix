@@ -37,6 +37,8 @@ let
       ./ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch
       # Sondes AFBC-DIAG bornees (branche CI de diagnostic, non promue).
       ./ffmpeg9-patches/0002-diag-afbc-probes.patch
+      # Correction ciblee : ne pas copier l'image HEVC AFBC dans la FIFO avant end_frame.
+      ./ffmpeg9-patches/0003-hevc-v4l2request-defer-fifo-output.patch
     ];
     # Deux options du configure de nixpkgs 8.1.2 ont disparu en 9.0.2
     # (`--disable-libcelt` annonce "Unknown option" par ./configure).
