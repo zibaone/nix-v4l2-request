@@ -8,18 +8,21 @@
  #include <libudev.h>
  #include <linux/media.h>
  #include <stdio.h>
-@@ -426,7 +427,69 @@
+@@ -426,7 +427,77 @@
          *bounds_h = sel.r.height;
  }
  
 -static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame)
 +/* HEVC + AFBC AS01 : la surface COMPOSE_BOUNDS est la taille du framebuffer
 + * AFBC, tandis que COMPOSE donne l'origine de l'image codee dans cette
-+ * surface. Pour les formats materiels, av_frame_apply_cropping() ne soustrait
-+ * que crop_right/crop_bottom : crop_top est un decalage dans le tampon, pas
-+ * une marge retiree de la hauteur visible. On transmet la surface complete en
-+ * metadonnees pour que Kodi reconstruise AddFB2 et les marges exactes. */
++ * surface. La fenetre visible vient du SPS actif (avctx->width/height), pas
++ * de la taille CAPTURE (S_FMT) qui peut etre celle du mode affiche. Pour les
++ * formats materiels, av_frame_apply_cropping() ne soustrait que
++ * crop_right/crop_bottom : crop_top est un decalage dans le tampon. On
++ * transmet la surface complete en metadonnees pour que Kodi reconstruise
++ * AddFB2 et les marges exactes. */
 +static int v4l2_request_set_hevc_as01_geometry(V4L2RequestContext *ctx,
++                                               AVCodecContext *avctx,
 +                                               AVFrame *frame)
 +{
 +    struct v4l2_selection compose = {
@@ -30,32 +33,37 @@
 +        .type = ctx->format.type,
 +        .target = V4L2_SEL_TGT_COMPOSE_BOUNDS,
 +    };
-+    size_t w, h, visible_w, visible_h;
++    size_t visible_w, visible_h, origin_x, origin_y;
 +    int ret;
 +
 +    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &compose) < 0 ||
 +        ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &bounds) < 0)
 +        return AVERROR(errno);
 +
-+    if (frame->width <= 0 || frame->height <= 0 ||
++    if (avctx->width <= 0 || avctx->height <= 0 ||
 +        bounds.r.left || bounds.r.top ||
 +        bounds.r.width > INT_MAX || bounds.r.height > INT_MAX ||
 +        compose.r.left < 0 || compose.r.top < 0 ||
 +        compose.r.width > bounds.r.width || compose.r.height > bounds.r.height ||
 +        (uint32_t)compose.r.left > bounds.r.width - compose.r.width ||
-+        (uint32_t)compose.r.top > bounds.r.height - compose.r.height)
++        (uint32_t)compose.r.top > bounds.r.height - compose.r.height ||
++        frame->crop_left > INT_MAX - compose.r.left ||
++        frame->crop_top > INT_MAX - compose.r.top)
 +        return AVERROR_INVALIDDATA;
 +
-+    w = frame->width;
-+    h = frame->height;
-+    if (frame->crop_left >= w || frame->crop_right >= w - frame->crop_left ||
-+        frame->crop_top >= h || frame->crop_bottom >= h - frame->crop_top ||
-+        w - frame->crop_right > compose.r.width ||
-+        h - frame->crop_bottom > compose.r.height)
-+        return AVERROR_INVALIDDATA;
++    visible_w = avctx->width;
++    visible_h = avctx->height;
++    origin_x = compose.r.left + frame->crop_left;
++    origin_y = compose.r.top + frame->crop_top;
 +
-+    visible_w = w - frame->crop_left - frame->crop_right;
-+    visible_h = h - frame->crop_top - frame->crop_bottom;
++    if (origin_x > bounds.r.width || origin_y > bounds.r.height ||
++        visible_w > bounds.r.width - origin_x ||
++        visible_h > bounds.r.height - origin_y ||
++        frame->crop_left > compose.r.width ||
++        frame->crop_top > compose.r.height ||
++        visible_w > compose.r.width - frame->crop_left ||
++        visible_h > compose.r.height - frame->crop_top)
++        return AVERROR_INVALIDDATA;
 +
 +    ret = av_dict_set_int(&frame->metadata, "lavc.v4l2request.as01.fb_width",
 +                          bounds.r.width, 0);
@@ -68,10 +76,10 @@
 +
 +    frame->width       = bounds.r.width;
 +    frame->height      = bounds.r.height;
-+    frame->crop_left  += compose.r.left;
-+    frame->crop_top   += compose.r.top;
-+    frame->crop_right  = bounds.r.width - frame->crop_left - visible_w;
-+    frame->crop_bottom = bounds.r.height - frame->crop_top - visible_h;
++    frame->crop_left   = origin_x;
++    frame->crop_top    = origin_y;
++    frame->crop_right  = bounds.r.width - origin_x - visible_w;
++    frame->crop_bottom = bounds.r.height - origin_y - visible_h;
 +    return 0;
 +}
 +
@@ -79,13 +87,13 @@
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
      struct v4l2_request_afbc_geometry geo;
-@@ -466,8 +529,12 @@
+@@ -466,8 +537,12 @@
          }
      }
      AFBC_DIAG(2, "filter afbc=%d fourcc=0x%x\n", afbc, pixelformat);
 +    if (avctx->codec_id == AV_CODEC_ID_HEVC &&
 +        pixelformat == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT)
-+        return v4l2_request_set_hevc_as01_geometry(ctx, frame);
++        return v4l2_request_set_hevc_as01_geometry(ctx, avctx, frame);
 +
      if (!afbc)
 -        return;
@@ -93,7 +101,7 @@
  
      surface_h = capture_h;
      v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
-@@ -480,7 +547,7 @@
+@@ -480,7 +555,7 @@
          AFBC_DIAG(7, "geometry REJETEE capture=%dx%d surface_h=%d top=%d visible=%dx%d coded=%dx%d\n",
                    capture_w, capture_h, surface_h, picture_top,
                    avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
@@ -102,7 +110,7 @@
      }
  
      geo.crop_top = picture_top;
-@@ -505,6 +572,8 @@
+@@ -505,6 +580,8 @@
             "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%zu crop_top=%zu crop_right=%zu crop_bottom=%zu\n",
             __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
             frame->crop_left, frame->crop_top, frame->crop_right, frame->crop_bottom);
@@ -111,7 +119,7 @@
  }
  
  static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
-@@ -707,8 +776,9 @@
+@@ -707,8 +784,9 @@
      AFBC_DIAG(10, "queue_decode last_slice=%d frame=%p\n", last_slice, (void *)frame);
      if (last_slice) {
          /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */

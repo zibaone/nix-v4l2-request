@@ -34,7 +34,7 @@ def extract(source):
         slice_between(source, "static int v4l2_request_stop_streaming(",
                       "static const struct v4l2_request_capture_pixelformat v4l2_request_capture_pixelformats[] = {"),
         slice_between(source, "static int v4l2_request_set_drm_descriptor(",
-                      "static void v4l2_request_set_afbc_frame_geometry("),
+                      "static void v4l2_request_afbc_selection("),
         slice_between(source, "static int v4l2_request_queue_decode(",
                       "int ff_v4l2_request_decode_slice("),
         slice_between(source, "int ff_v4l2_request_uninit(",
