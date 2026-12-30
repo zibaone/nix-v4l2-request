@@ -8,7 +8,7 @@
  #include <libudev.h>
  #include <linux/media.h>
  #include <stdio.h>
-@@ -407,7 +408,74 @@
+@@ -426,7 +427,69 @@
          *bounds_h = sel.r.height;
  }
  
@@ -17,10 +17,8 @@
 + * AFBC, tandis que COMPOSE donne l'origine de l'image codee dans cette
 + * surface. Pour les formats materiels, av_frame_apply_cropping() ne soustrait
 + * que crop_right/crop_bottom : crop_top est un decalage dans le tampon, pas
-+ * une marge retiree de la hauteur visible. On conserve donc la hauteur visible
-+ * dans frame->height et on transmet la surface complete en metadonnees pour
-+ * que Kodi reconstruise AddFB2 et les marges exactes. Le couple (metadata,
-+ * descripteur DRM YU10 AFBC) suit l'image dans la FIFO HEVC. */
++ * une marge retiree de la hauteur visible. On transmet la surface complete en
++ * metadonnees pour que Kodi reconstruise AddFB2 et les marges exactes. */
 +static int v4l2_request_set_hevc_as01_geometry(V4L2RequestContext *ctx,
 +                                               AVFrame *frame)
 +{
@@ -56,9 +54,6 @@
 +        h - frame->crop_bottom > compose.r.height)
 +        return AVERROR_INVALIDDATA;
 +
-+    /* Pour les formats materiels, frame->width/height decrivent deja la
-+       fenetre visible ; crop_top est un decalage dans la surface et
-+       crop_bottom le padding sous la fenetre. */
 +    visible_w = w - frame->crop_left - frame->crop_right;
 +    visible_h = h - frame->crop_top - frame->crop_bottom;
 +
@@ -84,10 +79,10 @@
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
      struct v4l2_request_afbc_geometry geo;
-@@ -436,15 +504,19 @@
-             break;
+@@ -466,8 +529,12 @@
          }
      }
+     AFBC_DIAG(2, "filter afbc=%d fourcc=0x%x\n", afbc, pixelformat);
 +    if (avctx->codec_id == AV_CODEC_ID_HEVC &&
 +        pixelformat == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT)
 +        return v4l2_request_set_hevc_as01_geometry(ctx, frame);
@@ -98,15 +93,16 @@
  
      surface_h = capture_h;
      v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
- 
-     if (!v4l2_request_afbc_geometry(capture_w, surface_h,
-                                     avctx->width, avctx->height, &geo))
+@@ -480,7 +547,7 @@
+         AFBC_DIAG(7, "geometry REJETEE capture=%dx%d surface_h=%d top=%d visible=%dx%d coded=%dx%d\n",
+                   capture_w, capture_h, surface_h, picture_top,
+                   avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
 -        return;
 +        return 0;
+     }
  
      geo.crop_top = picture_top;
-     geo.crop_bottom = surface_h - picture_top - avctx->height;
-@@ -462,6 +534,8 @@
+@@ -505,6 +572,8 @@
             "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%zu crop_top=%zu crop_right=%zu crop_bottom=%zu\n",
             __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
             frame->crop_left, frame->crop_top, frame->crop_right, frame->crop_bottom);
@@ -115,8 +111,8 @@
  }
  
  static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
-@@ -663,8 +737,9 @@
- 
+@@ -707,8 +776,9 @@
+     AFBC_DIAG(10, "queue_decode last_slice=%d frame=%p\n", last_slice, (void *)frame);
      if (last_slice) {
          /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
 -        v4l2_request_set_afbc_frame_geometry(avctx, frame);
@@ -124,6 +120,6 @@
 +        ret = v4l2_request_set_afbc_frame_geometry(avctx, frame);
 +        if (ret >= 0)
 +            ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
-         if (ret < 0) {
-             ctx->failed = 1;
-             v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
+         AFBC_DIAG(11, "drm_descriptor ret=%d layer_fmt=0x%x modifier=0x%llx frame_crop_t=%zu\n",
+                   ret, req->drm.layers[0].format,
+                   (unsigned long long)req->drm.objects[0].format_modifier,
