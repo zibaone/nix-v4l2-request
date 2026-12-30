@@ -84,6 +84,8 @@ in
     ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ./patches/0016-pool-rendu-12.patch
     ./patches/0017-drmprime-adddata-no-loop.patch
+    # Surface AFBC AS01 (COMPOSE_BOUNDS) + cache KMS indexe par les dims du FB.
+    ./kodi22-patches/0023-as01-surface-offsets.patch
     # Sondes AFBC-DIAG bornees (branche CI de diagnostic, non promue), en dernier.
     ./kodi22-patches/0022-diag-afbc-srcy.patch
   ];
