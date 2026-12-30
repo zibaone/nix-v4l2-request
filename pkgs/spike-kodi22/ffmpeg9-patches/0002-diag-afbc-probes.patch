@@ -59,7 +59,7 @@
      if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
          pixelformat = ctx->format.fmt.pix_mp.pixelformat;
          capture_w   = ctx->format.fmt.pix_mp.width;
-@@ -436,25 +465,38 @@
+@@ -436,18 +465,29 @@
              break;
          }
      }
@@ -90,17 +90,17 @@
      if (geo.crop_bottom < 0)
          geo.crop_bottom = 0;
  
-     frame->width       = geo.width;
+@@ -455,6 +495,9 @@
      frame->height      = geo.height;
      frame->crop_left   = geo.crop_left;
--    frame->crop_top    = geo.crop_top;
+     frame->crop_top    = geo.crop_top;
 +    AFBC_DIAG(9, "frame dims=%dx%d crop_l=%zu t=%zu r=%zu b=%zu fmt=%u\n",
 +              frame->width, frame->height, frame->crop_left, frame->crop_top,
 +              frame->crop_right, frame->crop_bottom, frame->format);
      frame->crop_right  = geo.crop_right;
      frame->crop_bottom = geo.crop_bottom;
  
-@@ -661,10 +703,15 @@
+@@ -661,10 +704,15 @@
          return AVERROR_INVALIDDATA;
      }
  
