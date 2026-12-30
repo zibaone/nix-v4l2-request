@@ -365,6 +365,8 @@ static int mock_close(int fd)
 /* --- code extracted verbatim from libavcodec/v4l2_request.c --- */
 /* Stub du helper AFBC (hors périmètre EPERM) appelé par queue_decode. */
 static void v4l2_request_set_afbc_frame_geometry(AVCodecContext *avctx, AVFrame *frame) {}
+/* Stub du cache AS01 (hors perimetre EPERM). */
+static int v4l2_request_cache_as01_geometry(AVCodecContext *avctx) { return 0; }
 
 /* Table minimale pour set_drm_descriptor (le harnais n'exerce pas l'AFBC). */
 struct v4l2_request_capture_pixelformat {

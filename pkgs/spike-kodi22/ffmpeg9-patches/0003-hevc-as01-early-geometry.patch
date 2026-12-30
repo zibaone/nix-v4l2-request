@@ -1,0 +1,192 @@
+--- a/libavcodec/v4l2_request.h
++++ b/libavcodec/v4l2_request.h
+@@ -48,6 +48,12 @@
+      */
+     int failed;
+     int error_logged;
++    /* Geometrie AS01 (COMPOSE / COMPOSE_BOUNDS) lue une fois a la
++     * negociation CAPTURE, puis appliquee a chaque AVFrame HEVC avant la
++     * copie dans la FIFO, sans ioctl par image. */
++    int as01_valid;
++    struct v4l2_rect as01_compose;
++    struct v4l2_rect as01_bounds;
+ } V4L2RequestContext;
+ 
+ typedef struct V4L2RequestBuffer {
+@@ -109,4 +115,9 @@
+ 
+ int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
+ 
++/* Vrai si le fourcc CAPTURE negocie est HEVC AFBC AS01. */
++int ff_v4l2_request_is_hevc_as01(AVCodecContext *avctx);
++/* Applique la geometrie AS01 (surface complete + marges) avant la FIFO HEVC. */
++int ff_v4l2_request_apply_hevc_as01_geometry(AVCodecContext *avctx, AVFrame *frame);
++
+ #endif /* AVCODEC_V4L2_REQUEST_H */
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -18,6 +18,7 @@
+ 
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
++#include <limits.h>
+ #include <libudev.h>
+ #include <linux/media.h>
+ #include <stdio.h>
+@@ -466,6 +467,11 @@
+         }
+     }
+     AFBC_DIAG(2, "filter afbc=%d fourcc=0x%x\n", afbc, pixelformat);
++    /* Sur HEVC AS01, la geometrie complete a deja ete appliquee avant la
++       copie FIFO dans hevc_frame_start() ; ne pas l'ecraser ici. */
++    if (ff_v4l2_request_is_hevc_as01(avctx))
++        return;
++
+     if (!afbc)
+         return;
+ 
+@@ -1274,6 +1280,102 @@
+     return ret;
+ }
+ 
++/* GEOMETRIE_AS01_DEBUT */
++int ff_v4l2_request_is_hevc_as01(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    uint32_t pixelformat;
++
++    if (!ctx || avctx->codec_id != AV_CODEC_ID_HEVC)
++        return 0;
++
++    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)
++                      ? ctx->format.fmt.pix_mp.pixelformat
++                      : ctx->format.fmt.pix.pixelformat;
++    return pixelformat == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT;
++}
++
++static int v4l2_request_cache_as01_geometry(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    struct v4l2_selection compose = {
++        .type = ctx->format.type,
++        .target = V4L2_SEL_TGT_COMPOSE,
++    };
++    struct v4l2_selection bounds = {
++        .type = ctx->format.type,
++        .target = V4L2_SEL_TGT_COMPOSE_BOUNDS,
++    };
++
++    ctx->as01_valid = 0;
++    if (!ff_v4l2_request_is_hevc_as01(avctx))
++        return 0;
++
++    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &compose) < 0 ||
++        ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &bounds) < 0)
++        return AVERROR(errno);
++
++    if (bounds.r.left || bounds.r.top ||
++        bounds.r.width > INT_MAX || bounds.r.height > INT_MAX ||
++        compose.r.left < 0 || compose.r.top < 0 ||
++        (uint32_t)compose.r.left > bounds.r.width ||
++        (uint32_t)compose.r.top > bounds.r.height ||
++        (uint32_t)compose.r.width > bounds.r.width - compose.r.left ||
++        (uint32_t)compose.r.height > bounds.r.height - compose.r.top)
++        return AVERROR_INVALIDDATA;
++
++    ctx->as01_compose = compose.r;
++    ctx->as01_bounds = bounds.r;
++    ctx->as01_valid = 1;
++    return 0;
++}
++
++int ff_v4l2_request_apply_hevc_as01_geometry(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    size_t visible_w, visible_h, origin_x, origin_y;
++    int ret;
++
++    if (!ctx || !ff_v4l2_request_is_hevc_as01(avctx))
++        return 0;
++    if (!ctx->as01_valid)
++        return AVERROR_INVALIDDATA;
++
++    visible_w = avctx->width;
++    visible_h = avctx->height;
++    origin_x = ctx->as01_compose.left + frame->crop_left;
++    origin_y = ctx->as01_compose.top + frame->crop_top;
++
++    if (visible_w <= 0 || visible_h <= 0 ||
++        frame->crop_left > ctx->as01_compose.width ||
++        frame->crop_top > ctx->as01_compose.height ||
++        visible_w > ctx->as01_compose.width - frame->crop_left ||
++        visible_h > ctx->as01_compose.height - frame->crop_top ||
++        origin_x > ctx->as01_bounds.width ||
++        origin_y > ctx->as01_bounds.height ||
++        visible_w > ctx->as01_bounds.width - origin_x ||
++        visible_h > ctx->as01_bounds.height - origin_y)
++        return AVERROR_INVALIDDATA;
++
++    ret = av_dict_set_int(&frame->metadata, "lavc.v4l2request.as01.fb_width",
++                          ctx->as01_bounds.width, 0);
++    if (ret < 0)
++        return ret;
++    ret = av_dict_set_int(&frame->metadata, "lavc.v4l2request.as01.fb_height",
++                          ctx->as01_bounds.height, 0);
++    if (ret < 0)
++        return ret;
++
++    frame->width       = ctx->as01_bounds.width;
++    frame->height      = ctx->as01_bounds.height;
++    frame->crop_left   = origin_x;
++    frame->crop_top    = origin_y;
++    frame->crop_right  = ctx->as01_bounds.width - origin_x - visible_w;
++    frame->crop_bottom = ctx->as01_bounds.height - origin_y - visible_h;
++    return 0;
++}
++/* GEOMETRIE_AS01_FIN */
++
+ static int v4l2_request_init_context(AVCodecContext *avctx)
+ {
+     V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+@@ -1287,6 +1389,10 @@
+         goto fail;
+     }
+ 
++    ret = v4l2_request_cache_as01_geometry(avctx);
++    if (ret < 0)
++        goto fail;
++
+     if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
+         struct v4l2_pix_format_mplane *fmt = &ctx->format.fmt.pix_mp;
+         av_log(ctx, AV_LOG_DEBUG, "%s: pixelformat=%s width=%u height=%u bytesperline=%u sizeimage=%u num_planes=%u\n", __func__,
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -48,6 +48,10 @@
+ #include "libavcodec/golomb.h"
+ #include "libavcodec/h274.h"
+ #include "libavcodec/hwaccel_internal.h"
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++#include "libavcodec/hwaccels.h"
++#include "libavcodec/v4l2_request.h"
++#endif
+ #include "libavcodec/hwconfig.h"
+ #include "libavcodec/internal.h"
+ #include "libavcodec/profiles.h"
+@@ -3330,6 +3334,17 @@
+     if (ret < 0)
+         goto fail;
+ 
++#if CONFIG_HEVC_V4L2REQUEST_HWACCEL
++    /* Appliquer la surface AS01 AVANT ff_hevc_output_frames() : la copie REF
++       dans la FIFO herite ainsi de la geometrie et des metadonnees finales,
++       sans modifier l'ordonnancement du DPB ni les threads. */
++    if (s->avctx->hwaccel == &ff_hevc_v4l2request_hwaccel.p) {
++        ret = ff_v4l2_request_apply_hevc_as01_geometry(s->avctx, s->cur_frame->f);
++        if (ret < 0)
++            goto fail;
++    }
++#endif
++
+     ret = ff_hevc_frame_rps(s, l);
+     if (ret < 0) {
+         av_log(s->avctx, AV_LOG_ERROR, "Error constructing the frame RPS.\n");
