@@ -8,7 +8,7 @@
  #include <libudev.h>
  #include <linux/media.h>
  #include <stdio.h>
-@@ -426,7 +427,77 @@
+@@ -426,7 +427,93 @@
          *bounds_h = sel.r.height;
  }
  
@@ -21,6 +21,22 @@
 + * crop_right/crop_bottom : crop_top est un decalage dans le tampon. On
 + * transmet la surface complete en metadonnees pour que Kodi reconstruise
 + * AddFB2 et les marges exactes. */
++/* Predicat partage avec le decodeur HEVC : le report FIFO ne concerne
++ * que le chemin AFBC AS01, jamais le repli P010 lineaire. */
++int ff_v4l2_request_is_hevc_as01(AVCodecContext *avctx)
++{
++    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
++    uint32_t pixelformat;
++
++    if (!ctx || avctx->codec_id != AV_CODEC_ID_HEVC)
++        return 0;
++
++    pixelformat = V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)
++                      ? ctx->format.fmt.pix_mp.pixelformat
++                      : ctx->format.fmt.pix.pixelformat;
++    return pixelformat == V4L2_PIX_FMT_YUV420_10_AFBC_16X16_SPLIT;
++}
++
 +static int v4l2_request_set_hevc_as01_geometry(V4L2RequestContext *ctx,
 +                                               AVCodecContext *avctx,
 +                                               AVFrame *frame)
@@ -87,7 +103,7 @@
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
      struct v4l2_request_afbc_geometry geo;
-@@ -466,8 +537,12 @@
+@@ -466,8 +553,12 @@
          }
      }
      AFBC_DIAG(2, "filter afbc=%d fourcc=0x%x\n", afbc, pixelformat);
@@ -101,7 +117,7 @@
  
      surface_h = capture_h;
      v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
-@@ -480,7 +555,7 @@
+@@ -480,7 +571,7 @@
          AFBC_DIAG(7, "geometry REJETEE capture=%dx%d surface_h=%d top=%d visible=%dx%d coded=%dx%d\n",
                    capture_w, capture_h, surface_h, picture_top,
                    avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
@@ -110,7 +126,7 @@
      }
  
      geo.crop_top = picture_top;
-@@ -505,6 +580,8 @@
+@@ -505,6 +596,8 @@
             "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%zu crop_top=%zu crop_right=%zu crop_bottom=%zu\n",
             __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
             frame->crop_left, frame->crop_top, frame->crop_right, frame->crop_bottom);
@@ -119,7 +135,7 @@
  }
  
  static int v4l2_request_queue_decode(AVCodecContext *avctx, AVFrame *frame, struct v4l2_ext_control *control, int count, int first_slice, int last_slice)
-@@ -707,8 +784,9 @@
+@@ -707,8 +800,9 @@
      AFBC_DIAG(10, "queue_decode last_slice=%d frame=%p\n", last_slice, (void *)frame);
      if (last_slice) {
          /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
