@@ -1,0 +1,110 @@
+name: build-2611
+
+# Variante NixOS 26.11 (nixpkgs c8885d2a) de la serie Kodi 22 / FFmpeg 9,
+# construite sur runner ARM natif et poussee au cache `nixelec`.
+#
+# Pourquoi ce workflow separe : `build.yml` evalue/build la lignee stable
+# 26.05 (cd4ea8d5). HavenOS:spike/2611-kodi22 declare
+# `v4l2request.inputs.nixpkgs.follows = "nixpkgs"`, donc sa fermeture Kodi 22
+# resout c8885d2a — des drv distincts, absents du cache alimente par build.yml
+# (rebuild de plusieurs heures sous qemu si on ne les prebuild pas ici).
+#
+# Les doCheck de sdl3, sdl2-compat et ffmpeg sont neutralises par
+# overlays/v4l2-request.nix uniquement sous 26.11, alignes sur
+# HavenOS:lib/kodi22-spike.nix pour que les drv construites ici soient
+# exactement celles que HavenOS consomme.
+
+on:
+  push:
+    branches: [ci/2611-kodi22-cache]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NIXPKGS_2611: c8885d2a398f53541d10ffc942829889bb43c941
+  CACHIX_NAME: nixelec
+
+jobs:
+  build-kodi22-2611-aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Disque — monter /mnt sur /nix si c'est un volume séparé
+        run: |
+          df -h / /mnt || true
+          if [ -d /mnt ] && [ "$(df --output=target /mnt | tail -1)" = "/mnt" ]; then
+            sudo mkdir -p /mnt/nix /nix
+            sudo mount --bind /mnt/nix /nix
+          fi
+          df -h /nix
+          echo "cpu: $(nproc) | ram: $(free -g | awk '/^Mem:/{print $2}') Go"
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = 4
+            cores = 0
+
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ vars.CACHIX_CACHE || 'nixelec' }}
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          skipPush: true
+
+      - name: Evaluer la version nixpkgs cible
+        run: |
+          nix eval --raw --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+            --expr '(builtins.getFlake "github:NixOS/nixpkgs/c8885d2a398f53541d10ffc942829889bb43c941").legacyPackages.aarch64-linux.lib.trivial.release' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build ffmpeg 9 + Kodi 22 (variante 26.11, chronométré)
+        run: |
+          s=$(date +%s)
+          nix build -L \
+            --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+            .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike \
+            .#packages.aarch64-linux.kodi-22-spike
+          d=$(( $(date +%s) - s ))
+          echo "| kodi22-2611 | ${d}s |" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier les sorties au cache (explicite + contrôle narinfo)
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHE: ${{ vars.CACHIX_CACHE || 'nixelec' }}
+        run: |
+          set -euo pipefail
+          mapfile -t paths < <(
+            nix path-info -r \
+              --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+              .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike \
+              .#packages.aarch64-linux.kodi-22-spike
+            nix-store -q --outputs \
+              "$(nix eval --raw --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+                  .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike.drvPath)"
+            nix-store -q --outputs \
+              "$(nix eval --raw --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+                  .#packages.aarch64-linux.kodi-22-spike.drvPath)"
+          )
+          cachix push "$CACHE" "${paths[@]}"
+          echo "— contrôle des sorties attendues —"
+          for drv in \
+            "$(nix eval --raw --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+                .#packages.aarch64-linux.ffmpeg-9-v4l2request-spike.drvPath)" \
+            "$(nix eval --raw --override-input nixpkgs github:NixOS/nixpkgs/$NIXPKGS_2611 \
+                .#packages.aarch64-linux.kodi-22-spike.drvPath)"; do
+            for p in $(nix-store -q --outputs "$drv"); do
+              h=$(basename "$p" | cut -c1-32)
+              code=$(curl -s -o /dev/null -w '%{http_code}' "https://${CACHE}.cachix.org/$h.narinfo")
+              echo "$code  $(basename "$p")"
+              test "$code" = "200"
+            done
+          done

@@ -23,16 +23,37 @@
 #
 # Corollaire : ne jamais surcharger un paquet feuille sous prétexte qu'il est
 # « dans l'arbre de kodi » — vérifier d'abord qu'il y est vraiment.
-final: prev: {
-  # outil de test OpenGL, tiré par kodi sans être utilisé à l'exécution.
-  mesa-demos = prev.runCommand "mesa-demos-stub" { } ''
-    mkdir -p $out/bin
-    echo "mesa-demos retiré (nix-v4l2-request) — retirer l'overlay pour l'avoir" > $out/README
-  '';
+final: prev:
+let
+  # Variante NixOS 26.11 (nixpkgs c8885d2a) : neutraliser les CTest qui
+  # échouent/timeout sous qemu-user (sdl3 testprocess, 12 tests sdl2-compat,
+  # ~1800 tests FFmpeg 9). Conditionnée à la version pour préserver la parité
+  # exacte 26.05 (cd4ea8d5) et le cache de la lignée stable.
+  isNixos2611 = prev.lib.versionAtLeast (prev.lib.trivial.release or "0") "26.11";
+in
+(
+  {
+    # outil de test OpenGL, tiré par kodi sans être utilisé à l'exécution.
+    mesa-demos = prev.runCommand "mesa-demos-stub" { } ''
+      mkdir -p $out/bin
+      echo "mesa-demos retiré (nix-v4l2-request) — retirer l'overlay pour l'avoir" > $out/README
+    '';
 
-  # libdecor : décorations Wayland côté client. Le backend cairo suffit en
-  # plein écran ; le plugin GTK est le seul à tirer gtk+3 (~42 Mo).
-  libdecor = prev.libdecor.overrideAttrs (old: {
-    mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dgtk=disabled" ];
-  });
-}
+    # libdecor : décorations Wayland côté client. Le backend cairo suffit en
+    # plein écran ; le plugin GTK est le seul à tirer gtk+3 (~42 Mo).
+    libdecor = prev.libdecor.overrideAttrs (old: {
+      mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Dgtk=disabled" ];
+    });
+  }
+  // prev.lib.optionalAttrs isNixos2611 {
+    sdl3 = prev.sdl3.overrideAttrs (_: {
+      doCheck = false;
+    });
+    sdl2-compat = prev.sdl2-compat.overrideAttrs (_: {
+      doCheck = false;
+    });
+    ffmpeg = prev.ffmpeg.overrideAttrs (_: {
+      doCheck = false;
+    });
+  }
+)
