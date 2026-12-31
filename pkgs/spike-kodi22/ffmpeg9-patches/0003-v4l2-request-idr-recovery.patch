@@ -9,6 +9,8 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
   fill_slice_params rejette la soumission (AVERROR_INVALIDDATA) ;
 - reprise bornee a 3 tentatives sur IDR/picture_idr, H.264 et HEVC ;
 - harnais etendu T0-T29 (T28 fd invalides, T29 pool neuf).
+
+Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
 --- a/libavcodec/v4l2_request.h
 +++ b/libavcodec/v4l2_request.h
 @@ -48,6 +48,13 @@
@@ -37,7 +39,19 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
  int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -878,6 +878,9 @@
+@@ -60,10 +60,7 @@
+ 
+ uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame)
+ {
+-    V4L2RequestDescriptor *req;
+-    if (!frame)
+-        return 0;
+-    req = (V4L2RequestDescriptor*)frame->data[0];
++    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
+     return req ? v4l2_timeval_to_ns(&req->capture.buffer.timestamp) : 0;
+ }
+ 
+@@ -881,6 +878,9 @@
          .type = ctx->format.type,
      };
  
@@ -47,7 +61,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0)
          return -1;
  
-@@ -1015,6 +1018,9 @@
+@@ -1018,6 +1018,9 @@
      };
      uint32_t pixelformat;
  
@@ -57,7 +71,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
          av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
          return -1;
-@@ -1437,6 +1443,78 @@
+@@ -1440,6 +1443,78 @@
      return ret;
  }
  
@@ -136,7 +150,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
  int ff_v4l2_request_uninit(AVCodecContext *avctx)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -1457,6 +1535,11 @@
+@@ -1460,6 +1535,11 @@
      if (ctx->media_fd >= 0)
          close(ctx->media_fd);
  
@@ -148,7 +162,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      return 0;
  }
  
-@@ -1615,6 +1698,11 @@
+@@ -1618,6 +1698,11 @@
      uint8_t *data;
      int ret;
  
@@ -224,9 +238,8 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
  {
      uint64_t timestamp;
  
--    if (!frame)
+     if (!frame || !frame->f)
 -        return 0;
-+    if (!frame || !frame->f)
 +        return -1;
  
      timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
@@ -243,7 +256,17 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
  }
  
  static void fill_dec_params(struct v4l2_ctrl_hevc_decode_params *dec_params, const HEVCContext *h)
-@@ -157,9 +157,16 @@
+@@ -132,8 +132,7 @@
+ 
+     for (i = 0; i < FF_ARRAY_ELEMS(h->layers[h->cur_layer].DPB); i++) {
+         const HEVCFrame *frame = &h->layers[h->cur_layer].DPB[i];
+-        if (frame != pic && frame->f &&
+-            (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
++        if (frame != pic && (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
+             struct v4l2_hevc_dpb_entry *entry = &dec_params->dpb[entries++];
+ 
+             entry->timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
+@@ -158,9 +157,16 @@
          dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
  
      for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
@@ -263,7 +286,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      }
  }
  
-@@ -240,14 +247,22 @@
+@@ -241,14 +247,22 @@
  
      if (sh->slice_type != HEVC_SLICE_I) {
          rpl = &h->cur_frame->refPicList[0];
@@ -290,7 +313,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      }
  
      v4l2_request_hevc_fill_pred_table(h, &slice_params->pred_weight_table);
-@@ -333,15 +348,28 @@
+@@ -334,15 +348,28 @@
                                           av_unused uint32_t size)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -320,7 +343,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      fill_sps(&controls->sps, h);
      fill_dec_params(&controls->dec_params, h);
  
-@@ -653,6 +681,7 @@
+@@ -654,6 +681,7 @@
  static int v4l2_request_hevc_init(AVCodecContext *avctx)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -328,7 +351,7 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
      struct v4l2_ctrl_hevc_sps sps;
      int ret;
  
-@@ -670,7 +699,14 @@
+@@ -671,7 +699,14 @@
      if (ret)
          return ret;
  
