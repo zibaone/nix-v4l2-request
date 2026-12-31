@@ -78,7 +78,7 @@ let
         ./check | tee "$out"
       '';
 
-  # T0-T22 : memes marqueurs `slice_between` et meme template, sans assouplissement.
+  # T0-T29 : memes marqueurs `slice_between` et meme template, sans assouplissement.
   v4l2RequestErrorsTest = stdenv.mkDerivation {
     pname = "ffmpeg9-v4l2request-errors-test";
     version = "0";

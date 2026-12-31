@@ -1118,6 +1118,88 @@ static void test_t27_rebind_frame(Fixture *f)
     f->avctx.hw_frames_ctx = NULL;
 }
 
+
+static int pool_fresh_allocs;
+static AVBufferRef *pool_fresh_ref;
+static V4L2RequestDescriptor pool_fresh_req;
+
+static AVBufferRef *mock_fresh_pool_alloc(void *opaque)
+{
+    (void)opaque;
+    pool_fresh_allocs++;
+    pool_fresh_ref = calloc(1, sizeof(AVBufferRef));
+    pool_fresh_ref->data = &pool_fresh_req;
+    pool_fresh_ref->free = mock_buf_free;
+    return pool_fresh_ref;
+}
+
+static int mock_reinit_fresh_pool(AVCodecContext *avctx)
+{
+    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
+    static MockPool fresh_pool = { mock_fresh_pool_alloc, NULL, 0 };
+    static AVHWFramesContext fresh_hwfc;
+    AVBufferRef *ref = calloc(1, sizeof(*ref));
+    AVHWFramesContext *hwfc = calloc(1, sizeof(*hwfc));
+
+    fresh_hwfc.pool = &fresh_pool;
+    hwfc->pool = &fresh_pool;
+    ref->data = &fresh_hwfc;
+    ref->free = mock_buf_free;
+    av_buffer_unref(&avctx->hw_frames_ctx);
+    avctx->hw_frames_ctx = ref;
+    free(hwfc);
+    ctx->video_fd = 10;
+    ctx->media_fd = 11;
+    ctx->failed = 0;
+    return 0;
+}
+
+static void test_t28_fd_invalidated_on_teardown(Fixture *f)
+{
+    cur_test = "T28 failed teardown invalidates fds and prevents double close";
+    fixture_init(f); reset_mock();
+    f->ctx.failed = 1;
+    f->ctx.reinit = mock_reinit_fail;
+    fail_streamoff_output = 1;
+    fail_streamoff_capture = 1;
+    CHECK(ff_v4l2_request_recover(&f->avctx) == AVERROR_INVALIDDATA,
+          "recovery after failed reinit reported success");
+    CHECK(f->ctx.video_fd == -1 && f->ctx.media_fd == -1,
+          "fds left positive after teardown: video=%d media=%d",
+          f->ctx.video_fd, f->ctx.media_fd);
+    int closes = cnt_close;
+    CHECK(ff_v4l2_request_uninit(&f->avctx) == 0 && cnt_close == closes,
+          "second teardown closed descriptors again: %d -> %d", closes, cnt_close);
+}
+
+static void test_t29_recover_uses_fresh_frame_pool(Fixture *f)
+{
+    cur_test = "T29 recovery rebinds from a fresh session pool";
+    fixture_init(f); reset_mock();
+    pool_fresh_allocs = 0;
+    static MockPool stale_pool = { NULL, NULL, 1 };
+    static AVHWFramesContext stale_hwfc;
+    stale_hwfc.pool = &stale_pool;
+    f->avctx.hw_frames_ctx = calloc(1, sizeof(AVBufferRef));
+    f->avctx.hw_frames_ctx->data = &stale_hwfc;
+    f->avctx.hw_frames_ctx->free = mock_buf_free;
+    f->ctx.failed = 1;
+    f->ctx.reinit = mock_reinit_fresh_pool;
+    f->frame.buf[0] = calloc(1, sizeof(AVBufferRef));
+    f->frame.buf[0]->data = &f->req;
+    f->frame.buf[0]->free = mock_buf_free;
+    f->frame.data[0] = (uint8_t*)&f->req;
+
+    int unrefs = cnt_buffer_unref;
+    CHECK(ff_v4l2_request_recover(&f->avctx) == 0, "recovery failed");
+    CHECK(cnt_buffer_unref > unrefs, "stale hw_frames_ctx not released on recovery");
+    CHECK(ff_v4l2_request_rebind_frame(&f->avctx, &f->frame) == 0 &&
+          pool_fresh_allocs == 1 && f->frame.buf[0] == pool_fresh_ref,
+          "frame not rebound to fresh pool descriptor (allocs=%d)", pool_fresh_allocs);
+    av_buffer_unref(&f->frame.buf[0]);
+    av_buffer_unref(&f->avctx.hw_frames_ctx);
+}
+
 int main(void)
 {
     Fixture f;
@@ -1150,11 +1232,13 @@ int main(void)
     test_t25_recover_bounded(&f);
     test_t26_recover_no_callback(&f);
     test_t27_rebind_frame(&f);
+    test_t28_fd_invalidated_on_teardown(&f);
+    test_t29_recover_uses_fresh_frame_pool(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T27 synthetic error-state tests passed\n");
+    printf("OK: T0-T29 synthetic error-state tests passed\n");
     return 0;
 }
