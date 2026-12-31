@@ -44,7 +44,7 @@ jobs:
             sudo mkdir -p /mnt/nix /nix
             sudo mount --bind /mnt/nix /nix
           fi
-          df -h /nix
+          df -h /
           echo "cpu: $(nproc) | ram: $(free -g | awk '/^Mem:/{print $2}') Go"
 
       - uses: cachix/install-nix-action@v31
