@@ -16,31 +16,12 @@
 #include <unistd.h>
 
 /* --- minimal FFmpeg / DRM stubs, matching the fields used by v4l2_request.c --- */
-typedef struct AVBufferRef { void *data; void (*free)(void *opaque, uint8_t *data); void *opaque; } AVBufferRef;
+typedef struct AVBufferRef { void *data; } AVBufferRef;
 typedef struct AVHWFramesContext { void *pool; } AVHWFramesContext;
 static void av_buffer_pool_flush(void *p) { (void)p; }
-typedef struct MockPool { AVBufferRef *(*alloc)(void *opaque); void *opaque; int fail; } MockPool;
-static int cnt_buffer_unref;
-static void mock_buf_free(void *opaque, uint8_t *data) { (void)opaque; (void)data; cnt_buffer_unref++; }
-static void av_buffer_unref(AVBufferRef **ref)
-{
-    if (ref && *ref) {
-        if ((*ref)->free)
-            (*ref)->free((*ref)->opaque, (uint8_t *)(*ref)->data);
-        free(*ref);
-        *ref = NULL;
-    }
-}
-static AVBufferRef *av_buffer_pool_get(void *pool)
-{
-    MockPool *p = pool;
-    if (!p || p->fail)
-        return NULL;
-    return p->alloc(p->opaque);
-}
 typedef struct AVCodecInternal { void *hwaccel_priv_data; } AVCodecInternal;
 typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; } AVCodecContext;
-typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; } AVFrame;
+typedef struct AVFrame { uint8_t *data[8]; } AVFrame;
 
 enum AVHWDeviceType { AV_HWDEVICE_TYPE_DRM = 0 };
 static int ff_decode_get_hw_frames_ctx(AVCodecContext *avctx, enum AVHWDeviceType type)
@@ -76,11 +57,9 @@ enum AVPixelFormat {
     AV_PIX_FMT_NV12,
     AV_PIX_FMT_NV16,
     AV_PIX_FMT_P010,
-    AV_PIX_FMT_DRM_PRIME,
 };
 
 #define AV_LOG_ERROR 16
-#define AV_LOG_WARNING 24
 #define AV_LOG_DEBUG 48
 #define AVERROR(e) (-(e))
 #define AVERROR_INVALIDDATA (-1094995529)
@@ -132,8 +111,6 @@ typedef struct V4L2RequestContext {
     int capture_streaming;
     int failed;
     int error_logged;
-    int (*reinit)(AVCodecContext *avctx);
-    int recover_attempts;
 } V4L2RequestContext;
 
 typedef struct V4L2RequestDescriptor {
@@ -399,7 +376,6 @@ static const struct v4l2_request_capture_pixelformat v4l2_request_capture_pixelf
     { V4L2_PIX_FMT_NV12, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR },
 };
 
-int ff_v4l2_request_uninit(AVCodecContext *avctx);
 /*__EXTRACTED__*/
 
 /* --- test fixtures --- */
@@ -955,169 +931,6 @@ static void test_t22_init_output_streamon_fail(Fixture *f)
     CHECK(cnt_close == 2, "close count=%d", cnt_close);
 }
 
-static int mock_reinit_ok_cnt;
-static int mock_reinit_fail_cnt;
-
-static int mock_reinit_ok(AVCodecContext *avctx)
-{
-    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-
-    mock_reinit_ok_cnt++;
-    ctx->video_fd = 10;
-    ctx->media_fd = 11;
-    ctx->failed = 0;
-    ctx->output_streaming = 1;
-    ctx->capture_streaming = 1;
-    dev_output_streaming = 1;
-    dev_capture_streaming = 1;
-    return 0;
-}
-
-static int mock_reinit_fail(AVCodecContext *avctx)
-{
-    V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-
-    mock_reinit_fail_cnt++;
-    ctx->failed = 1;
-    return AVERROR_INVALIDDATA;
-}
-
-static void test_t23_recover_restarts_session(Fixture *f)
-{
-    cur_test = "T23 ff_v4l2_request_recover restarts a failed session";
-    fixture_init(f); reset_mock();
-    mock_reinit_ok_cnt = 0;
-    f->ctx.failed = 1;
-    f->ctx.reinit = mock_reinit_ok;
-    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA,
-          "failed context must not issue ioctls before recovery");
-    CHECK(cnt_qbuf_output == 0 && cnt_request_queue == 0,
-          "ioctl issued on failed context");
-    CHECK(ff_v4l2_request_recover(&f->avctx) == 0,
-          "recovery failed");
-    CHECK(f->ctx.failed == 0 && mock_reinit_ok_cnt == 1 &&
-          f->ctx.recover_attempts == 1,
-          "state failed=%d reinit=%d attempts=%d",
-          f->ctx.failed, mock_reinit_ok_cnt, f->ctx.recover_attempts);
-    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1 &&
-          cnt_close == 2,
-          "old session not released out=%d cap=%d close=%d",
-          cnt_streamoff_output, cnt_streamoff_capture, cnt_close);
-    CHECK(ff_v4l2_request_recover(&f->avctx) == 0 && mock_reinit_ok_cnt == 1,
-          "recovery repeated on healthy context");
-    CHECK(call_decode(f, 1, 1) == 0,
-          "decode did not resume after recovery");
-}
-
-static void test_t24_recover_failed_reinit(Fixture *f)
-{
-    cur_test = "T24 recovery reinit failure stays failed";
-    fixture_init(f); reset_mock();
-    mock_reinit_fail_cnt = 0;
-    f->ctx.failed = 1;
-    f->ctx.reinit = mock_reinit_fail;
-    CHECK(ff_v4l2_request_recover(&f->avctx) == AVERROR_INVALIDDATA,
-          "failed reinit reported success");
-    CHECK(f->ctx.failed == 1 && mock_reinit_fail_cnt == 1 &&
-          f->ctx.recover_attempts == 1,
-          "state failed=%d reinit=%d attempts=%d",
-          f->ctx.failed, mock_reinit_fail_cnt, f->ctx.recover_attempts);
-    CHECK(call_decode(f, 1, 1) == AVERROR_INVALIDDATA &&
-          cnt_request_queue == 0,
-          "ioctl issued after failed recovery");
-    CHECK(cnt_streamoff_output == 1 && cnt_streamoff_capture == 1 &&
-          cnt_close == 2,
-          "new session left open after failed reinit: streamoff=%d/%d close=%d",
-          cnt_streamoff_output, cnt_streamoff_capture, cnt_close);
-}
-
-static void test_t25_recover_bounded(Fixture *f)
-{
-    cur_test = "T25 recovery attempts are bounded";
-    fixture_init(f); reset_mock();
-    mock_reinit_ok_cnt = 0;
-    f->ctx.failed = 1;
-    f->ctx.reinit = mock_reinit_ok;
-    for (int i = 0; i < V4L2_REQUEST_MAX_RECOVER; i++) {
-        CHECK(ff_v4l2_request_recover(&f->avctx) == 0,
-              "recovery %d failed", i);
-        f->ctx.failed = 1;
-    }
-    CHECK(ff_v4l2_request_recover(&f->avctx) == AVERROR_INVALIDDATA,
-          "unbounded recovery loop");
-    CHECK(mock_reinit_ok_cnt == V4L2_REQUEST_MAX_RECOVER &&
-          f->ctx.recover_attempts == V4L2_REQUEST_MAX_RECOVER,
-          "reinit=%d attempts=%d",
-          mock_reinit_ok_cnt, f->ctx.recover_attempts);
-}
-
-static void test_t26_recover_no_callback(Fixture *f)
-{
-    cur_test = "T26 recovery without codec reinit callback";
-    fixture_init(f); reset_mock();
-    f->ctx.failed = 1;
-    f->ctx.reinit = NULL;
-    CHECK(ff_v4l2_request_recover(&f->avctx) == AVERROR_INVALIDDATA,
-          "recovery without callback succeeded");
-    CHECK(cnt_streamoff_output == 0 && cnt_close == 0 &&
-          f->ctx.recover_attempts == 0,
-          "side effects without callback: streamoff=%d close=%d attempts=%d",
-          cnt_streamoff_output, cnt_close, f->ctx.recover_attempts);
-}
-
-static V4L2RequestDescriptor rebind_req;
-static AVBufferRef *mock_pool_alloc(void *opaque)
-{
-    AVBufferRef *ref;
-    (void)opaque;
-    ref = calloc(1, sizeof(*ref));
-    if (!ref)
-        return NULL;
-    memset(&rebind_req, 0, sizeof(rebind_req));
-    rebind_req.request_fd = 99;
-    ref->data = &rebind_req;
-    ref->free = mock_buf_free;
-    return ref;
-}
-
-static void test_t27_rebind_frame(Fixture *f)
-{
-    MockPool pool = { .alloc = mock_pool_alloc };
-    AVHWFramesContext hwfc = { .pool = &pool };
-    AVBufferRef hwbuf = { .data = &hwfc };
-
-    cur_test = "T27 ff_v4l2_request_rebind_frame rebinds the in-flight descriptor";
-    fixture_init(f); reset_mock();
-    f->avctx.hw_frames_ctx = &hwbuf;
-    f->frame.buf[0] = calloc(1, sizeof(AVBufferRef));
-    f->frame.buf[0]->data = &f->req;
-    f->frame.buf[0]->free = mock_buf_free;
-    cnt_buffer_unref = 0;
-    CHECK(ff_v4l2_request_rebind_frame(NULL, &f->frame) == AVERROR(EINVAL),
-          "rebind accepted NULL avctx");
-    CHECK(ff_v4l2_request_rebind_frame(&f->avctx, NULL) == AVERROR(EINVAL),
-          "rebind accepted NULL frame");
-    CHECK(ff_v4l2_request_rebind_frame(&f->avctx, &f->frame) == 0,
-          "rebind failed");
-    CHECK(f->frame.buf[0] && f->frame.buf[0]->data == &rebind_req &&
-          f->frame.data[0] == (uint8_t *)&rebind_req &&
-          rebind_req.request_fd == 99 &&
-          f->frame.format == AV_PIX_FMT_DRM_PRIME && cnt_buffer_unref == 1,
-          "descriptor not rebound (unref=%d request_fd=%d)",
-          cnt_buffer_unref, rebind_req.request_fd);
-    av_buffer_unref(&f->frame.buf[0]);
-
-    pool.fail = 1;
-    f->frame.buf[0] = calloc(1, sizeof(AVBufferRef));
-    f->frame.buf[0]->data = &f->req;
-    f->frame.buf[0]->free = mock_buf_free;
-    CHECK(ff_v4l2_request_rebind_frame(&f->avctx, &f->frame) == AVERROR(ENOMEM) &&
-          f->frame.buf[0]->data == &f->req,
-          "failed rebind lost the old descriptor");
-    av_buffer_unref(&f->frame.buf[0]);
-    f->avctx.hw_frames_ctx = NULL;
-}
-
 int main(void)
 {
     Fixture f;
@@ -1145,16 +958,11 @@ int main(void)
     test_t20_init_capture_streamon_fail(&f);
     test_t21_init_get_format_fail(&f);
     test_t22_init_output_streamon_fail(&f);
-    test_t23_recover_restarts_session(&f);
-    test_t24_recover_failed_reinit(&f);
-    test_t25_recover_bounded(&f);
-    test_t26_recover_no_callback(&f);
-    test_t27_rebind_frame(&f);
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("OK: T0-T27 synthetic error-state tests passed\n");
+    printf("OK: T0-T22 synthetic error-state tests passed\n");
     return 0;
 }

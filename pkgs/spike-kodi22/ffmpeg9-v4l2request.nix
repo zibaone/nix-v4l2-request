@@ -90,9 +90,9 @@ let
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
-      python3 ${../ffmpeg-v4l2request/tests/test-v4l2-request-errors.py} \
+      python3 ${./tests/test-v4l2-request-errors.py} \
         --source libavcodec/v4l2_request.c \
-        --template ${../ffmpeg-v4l2request/tests/test-v4l2-request-errors-template.c} \
+        --template ${./tests/test-v4l2-request-errors-template.c} \
         --cc ${stdenv.cc}/bin/cc \
         --linux-headers ${linuxHeaders}/include
       runHook postBuild
