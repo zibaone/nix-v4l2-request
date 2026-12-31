@@ -1,0 +1,43 @@
+ffmpeg: garder les AVFrame DPB HEVC absents dans v4l2-request.
+
+Un SIGSEGV reproductible sur 8808 (4 cores analyses, x0=0 sur
+`ldr x0,[x0]` dans ff_v4l2_request_get_capture_timestamp) vient d'une
+entree DPB HEVC marquee reference dont l'AVFrame (frame->f) est NULL.
+get_ref_pic_index() testait !frame mais pas !frame->f, fill_dec_params()
+dereferencait frame->f sans garde, et le helper ne testait pas frame.
+
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -60,7 +60,10 @@
+ 
+ uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame)
+ {
+-    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
++    V4L2RequestDescriptor *req;
++    if (!frame)
++        return 0;
++    req = (V4L2RequestDescriptor*)frame->data[0];
+     return req ? v4l2_timeval_to_ns(&req->capture.buffer.timestamp) : 0;
+ }
+ 
+--- a/libavcodec/v4l2_request_hevc.c
++++ b/libavcodec/v4l2_request_hevc.c
+@@ -101,7 +101,7 @@
+ {
+     uint64_t timestamp;
+ 
+-    if (!frame)
++    if (!frame || !frame->f)
+         return 0;
+ 
+     timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
+@@ -132,7 +132,8 @@
+ 
+     for (i = 0; i < FF_ARRAY_ELEMS(h->layers[h->cur_layer].DPB); i++) {
+         const HEVCFrame *frame = &h->layers[h->cur_layer].DPB[i];
+-        if (frame != pic && (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
++        if (frame != pic && frame->f &&
++            (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
+             struct v4l2_hevc_dpb_entry *entry = &dec_params->dpb[entries++];
+ 
+             entry->timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);

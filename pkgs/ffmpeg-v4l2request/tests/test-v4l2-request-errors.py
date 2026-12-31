@@ -37,6 +37,8 @@ def extract(source):
                       "static void v4l2_request_set_afbc_frame_geometry("),
         slice_between(source, "static int v4l2_request_queue_decode(",
                       "int ff_v4l2_request_decode_slice("),
+        slice_between(source, "#define V4L2_REQUEST_MAX_RECOVER",
+                      "int ff_v4l2_request_uninit("),
         slice_between(source, "int ff_v4l2_request_uninit(",
                       "static int v4l2_request_buffer_alloc("),
         slice_between(source, "static int v4l2_request_init_context(",
