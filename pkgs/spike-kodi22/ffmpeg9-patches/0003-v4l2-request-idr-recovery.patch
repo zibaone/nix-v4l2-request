@@ -5,12 +5,14 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
   pour ne jamais recycler un descripteur aux fds perimes ;
 - invalidation de video_fd/media_fd au teardown (pas de double-close) ;
 - garde contre tout ioctl sur contexte failed/fd invalide (allocation et G_FMT) ;
-- DPB HEVC : get_ref_pic_index renvoie -1 si reference active absente et
-  fill_slice_params rejette la soumission (AVERROR_INVALIDDATA) ;
+- DPB HEVC : get_ref_pic_index renvoie -1 si reference active absente ;
+  fill_dec_params et fill_slice_params rejettent la soumission
+  (AVERROR_INVALIDDATA) au lieu d'utiliser l'index 0 ;
 - reprise bornee a 3 tentatives sur IDR/picture_idr, H.264 et HEVC ;
 - harnais etendu T0-T29 (T28 fd invalides, T29 pool neuf).
 
-Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
+Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
+(application sequentielle verifiee fuzz=0, T0-T29 verifies).
 --- a/libavcodec/v4l2_request.h
 +++ b/libavcodec/v4l2_request.h
 @@ -48,6 +48,13 @@
@@ -39,19 +41,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
  int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx);
 --- a/libavcodec/v4l2_request.c
 +++ b/libavcodec/v4l2_request.c
-@@ -60,10 +60,7 @@
- 
- uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame)
- {
--    V4L2RequestDescriptor *req;
--    if (!frame)
--        return 0;
--    req = (V4L2RequestDescriptor*)frame->data[0];
-+    V4L2RequestDescriptor *req = (V4L2RequestDescriptor*)frame->data[0];
-     return req ? v4l2_timeval_to_ns(&req->capture.buffer.timestamp) : 0;
- }
- 
-@@ -881,6 +878,9 @@
+@@ -881,6 +881,9 @@
          .type = ctx->format.type,
      };
  
@@ -61,7 +51,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0)
          return -1;
  
-@@ -1018,6 +1018,9 @@
+@@ -1018,6 +1021,9 @@
      };
      uint32_t pixelformat;
  
@@ -71,7 +61,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
          av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
          return -1;
-@@ -1440,6 +1443,78 @@
+@@ -1440,6 +1446,78 @@
      return ret;
  }
  
@@ -150,7 +140,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
  int ff_v4l2_request_uninit(AVCodecContext *avctx)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -1460,6 +1535,11 @@
+@@ -1460,6 +1538,11 @@
      if (ctx->media_fd >= 0)
          close(ctx->media_fd);
  
@@ -162,7 +152,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
      return 0;
  }
  
-@@ -1618,6 +1698,11 @@
+@@ -1618,6 +1701,11 @@
      uint8_t *data;
      int ret;
  
@@ -227,7 +217,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
  const FFHWAccel ff_h264_v4l2request_hwaccel = {
 --- a/libavcodec/v4l2_request_hevc.c
 +++ b/libavcodec/v4l2_request_hevc.c
-@@ -96,23 +96,23 @@
+@@ -96,26 +96,26 @@
      }
  }
  
@@ -255,18 +245,12 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
 +    return -1;
  }
  
- static void fill_dec_params(struct v4l2_ctrl_hevc_decode_params *dec_params, const HEVCContext *h)
-@@ -132,8 +132,7 @@
- 
-     for (i = 0; i < FF_ARRAY_ELEMS(h->layers[h->cur_layer].DPB); i++) {
-         const HEVCFrame *frame = &h->layers[h->cur_layer].DPB[i];
--        if (frame != pic && frame->f &&
--            (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
-+        if (frame != pic && (frame->flags & (HEVC_FRAME_FLAG_LONG_REF | HEVC_FRAME_FLAG_SHORT_REF))) {
-             struct v4l2_hevc_dpb_entry *entry = &dec_params->dpb[entries++];
- 
-             entry->timestamp = ff_v4l2_request_get_capture_timestamp(frame->f);
-@@ -158,9 +157,16 @@
+-static void fill_dec_params(struct v4l2_ctrl_hevc_decode_params *dec_params, const HEVCContext *h)
++static int fill_dec_params(struct v4l2_ctrl_hevc_decode_params *dec_params, const HEVCContext *h)
+ {
+     const HEVCFrame *pic = h->cur_frame;
+     const SliceHeader *sh = &h->sh;
+@@ -158,10 +158,21 @@
          dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
  
      for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
@@ -275,18 +259,23 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
 -        dec_params->poc_lt_curr[i] = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
 +        int idx;
 +        idx = get_ref_pic_index(h, h->rps[ST_CURR_BEF].ref[i], dec_params);
-+        if (idx >= 0)
-+            dec_params->poc_st_curr_before[i] = idx;
++        if (idx < 0)
++            return AVERROR_INVALIDDATA;
++        dec_params->poc_st_curr_before[i] = idx;
 +        idx = get_ref_pic_index(h, h->rps[ST_CURR_AFT].ref[i], dec_params);
-+        if (idx >= 0)
-+            dec_params->poc_st_curr_after[i] = idx;
++        if (idx < 0)
++            return AVERROR_INVALIDDATA;
++        dec_params->poc_st_curr_after[i] = idx;
 +        idx = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
-+        if (idx >= 0)
-+            dec_params->poc_lt_curr[i] = idx;
++        if (idx < 0)
++            return AVERROR_INVALIDDATA;
++        dec_params->poc_lt_curr[i] = idx;
      }
++    return 0;
  }
  
-@@ -241,14 +247,22 @@
+ static int v4l2_request_hevc_fill_slice_params(const HEVCContext *h,
+@@ -241,14 +252,22 @@
  
      if (sh->slice_type != HEVC_SLICE_I) {
          rpl = &h->cur_frame->refPicList[0];
@@ -313,7 +302,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
      }
  
      v4l2_request_hevc_fill_pred_table(h, &slice_params->pred_weight_table);
-@@ -334,15 +348,28 @@
+@@ -334,17 +353,31 @@
                                           av_unused uint32_t size)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -341,9 +330,13 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
 +    controls = h->cur_frame->hwaccel_picture_private;
 +
      fill_sps(&controls->sps, h);
-     fill_dec_params(&controls->dec_params, h);
+-    fill_dec_params(&controls->dec_params, h);
++    if (fill_dec_params(&controls->dec_params, h) < 0)
++        return AVERROR_INVALIDDATA;
  
-@@ -654,6 +681,7 @@
+     if (sl) {
+         for (int i = 0; i < 6; i++) {
+@@ -654,6 +687,7 @@
  static int v4l2_request_hevc_init(AVCodecContext *avctx)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -351,7 +344,7 @@ Genere sur la base exacte 0001+0002 (application sequentielle verifiee fuzz=0).
      struct v4l2_ctrl_hevc_sps sps;
      int ret;
  
-@@ -671,7 +699,14 @@
+@@ -671,7 +705,14 @@
      if (ret)
          return ret;
  
