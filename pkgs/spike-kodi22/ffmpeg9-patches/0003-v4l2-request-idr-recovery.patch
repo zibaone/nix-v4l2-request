@@ -4,15 +4,17 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
 - pool et hw_frames_ctx propres a chaque session (av_buffer_unref avant reinit)
   pour ne jamais recycler un descripteur aux fds perimes ;
 - invalidation de video_fd/media_fd au teardown (pas de double-close) ;
-- garde contre tout ioctl sur contexte failed/fd invalide (allocation et G_FMT) ;
+- en etat terminal, v4l2_request_frame_alloc renvoie un descripteur inerte sans
+  ioctl : start_frame reste atteignable pour declencher la reprise sur IDR ;
 - DPB HEVC : get_ref_pic_index renvoie -1 si reference active absente ;
-  fill_dec_params et fill_slice_params rejettent la soumission
-  (AVERROR_INVALIDDATA) au lieu d'utiliser l'index 0 ;
+  fill_dec_params borne chaque RPS a nb_refs et rejette un index manquant ;
+  une reference RPL introuvable pose ctx->failed pour empecher end_frame
+  de soumettre la tranche ;
 - reprise bornee a 3 tentatives sur IDR/picture_idr, H.264 et HEVC ;
 - harnais etendu T0-T29 (T28 fd invalides, T29 pool neuf).
 
-Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
-(application sequentielle verifiee fuzz=0, T0-T29 verifies).
+Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
+(application sequentielle fuzz=0 et harnais T0-T29 verifies).
 --- a/libavcodec/v4l2_request.h
 +++ b/libavcodec/v4l2_request.h
 @@ -48,6 +48,13 @@
@@ -152,18 +154,30 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
      return 0;
  }
  
-@@ -1618,6 +1701,11 @@
+@@ -1618,6 +1701,10 @@
      uint8_t *data;
      int ret;
  
-+    /* En etat terminal, aucune allocation ne doit emettre d'ioctl sur un fd
-+     * ferme ou reaffecte entre-temps. */
-+    if (ctx->failed || ctx->video_fd < 0 || ctx->media_fd < 0)
++    /* Jamais d'ioctl sur un fd ferme ou reaffecte. */
++    if (ctx->video_fd < 0 || ctx->media_fd < 0)
 +        return NULL;
 +
      data = av_mallocz(size);
      if (!data)
          return NULL;
+@@ -1638,6 +1725,12 @@
+     req->capture.fd_plane1 = -1;
+     req->capture_queued = 0;
+ 
++    /* En etat terminal, fournir un descripteur inerte (sans ioctl) pour que
++     * start_frame soit atteint et puisse declencher la reprise sur le IDR ;
++     * queue_decode() echoue avant soumission tant que ctx->failed est pose. */
++    if (ctx->failed)
++        return ref;
++
+     ret = v4l2_request_buffer_alloc(ctx, &req->output, ctx->output_type);
+     if (ret < 0) {
+         av_buffer_unref(&ref);
 --- a/libavcodec/v4l2_request_h264.c
 +++ b/libavcodec/v4l2_request_h264.c
 @@ -209,10 +209,23 @@
@@ -250,23 +264,28 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
  {
      const HEVCFrame *pic = h->cur_frame;
      const SliceHeader *sh = &h->sh;
-@@ -158,10 +158,21 @@
+@@ -157,11 +157,25 @@
+     if (sh->no_output_of_prior_pics_flag)
          dec_params->flags |= V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
  
-     for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
+-    for (i = 0; i < V4L2_HEVC_DPB_ENTRIES_NUM_MAX; i++) {
 -        dec_params->poc_st_curr_before[i] = get_ref_pic_index(h, h->rps[ST_CURR_BEF].ref[i], dec_params);
 -        dec_params->poc_st_curr_after[i] = get_ref_pic_index(h, h->rps[ST_CURR_AFT].ref[i], dec_params);
 -        dec_params->poc_lt_curr[i] = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
-+        int idx;
-+        idx = get_ref_pic_index(h, h->rps[ST_CURR_BEF].ref[i], dec_params);
++    for (i = 0; i < FFMIN(h->rps[ST_CURR_BEF].nb_refs, V4L2_HEVC_DPB_ENTRIES_NUM_MAX); i++) {
++        int idx = get_ref_pic_index(h, h->rps[ST_CURR_BEF].ref[i], dec_params);
 +        if (idx < 0)
 +            return AVERROR_INVALIDDATA;
 +        dec_params->poc_st_curr_before[i] = idx;
-+        idx = get_ref_pic_index(h, h->rps[ST_CURR_AFT].ref[i], dec_params);
++    }
++    for (i = 0; i < FFMIN(h->rps[ST_CURR_AFT].nb_refs, V4L2_HEVC_DPB_ENTRIES_NUM_MAX); i++) {
++        int idx = get_ref_pic_index(h, h->rps[ST_CURR_AFT].ref[i], dec_params);
 +        if (idx < 0)
 +            return AVERROR_INVALIDDATA;
 +        dec_params->poc_st_curr_after[i] = idx;
-+        idx = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
++    }
++    for (i = 0; i < FFMIN(h->rps[LT_CURR].nb_refs, V4L2_HEVC_DPB_ENTRIES_NUM_MAX); i++) {
++        int idx = get_ref_pic_index(h, h->rps[LT_CURR].ref[i], dec_params);
 +        if (idx < 0)
 +            return AVERROR_INVALIDDATA;
 +        dec_params->poc_lt_curr[i] = idx;
@@ -275,7 +294,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
  }
  
  static int v4l2_request_hevc_fill_slice_params(const HEVCContext *h,
-@@ -241,14 +252,22 @@
+@@ -241,14 +255,22 @@
  
      if (sh->slice_type != HEVC_SLICE_I) {
          rpl = &h->cur_frame->refPicList[0];
@@ -302,7 +321,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
      }
  
      v4l2_request_hevc_fill_pred_table(h, &slice_params->pred_weight_table);
-@@ -334,17 +353,31 @@
+@@ -334,17 +356,31 @@
                                           av_unused uint32_t size)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -336,7 +355,19 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
  
      if (sl) {
          for (int i = 0; i < 6; i++) {
-@@ -654,6 +687,7 @@
+@@ -536,8 +572,10 @@
+     }
+ 
+     ret = v4l2_request_hevc_fill_slice_params(h, controls, slice);
+-    if (ret)
++    if (ret) {
++        ctx->base.failed = 1;
+         return ret;
++    }
+ 
+     if (ctx->start_code == V4L2_STATELESS_HEVC_START_CODE_ANNEX_B) {
+         ret = ff_v4l2_request_append_output_buffer(avctx, h->cur_frame->f, nalu_slice_start_code, 3);
+@@ -654,6 +692,7 @@
  static int v4l2_request_hevc_init(AVCodecContext *avctx)
  {
      const HEVCContext *h = avctx->priv_data;
@@ -344,7 +375,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB de 0002
      struct v4l2_ctrl_hevc_sps sps;
      int ret;
  
-@@ -671,7 +705,14 @@
+@@ -671,7 +710,14 @@
      if (ret)
          return ret;
  
