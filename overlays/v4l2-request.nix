@@ -55,5 +55,18 @@ in
     ffmpeg = prev.ffmpeg.overrideAttrs (_: {
       doCheck = false;
     });
+    # FFmpeg 9.0.2 attend l'API openapv 0.2.x (oapvm_create(cdesc)) ;
+    # nixpkgs 26.11 est passé à openapv 1.1.2.0 (signature à 2 arguments)
+    # et libavcodec/liboapvenc.c ne compile plus. Réépingler la version
+    # compatible 0.2.1.3 (recette 26.05) pour la variante 26.11.
+    openapv = prev.openapv.overrideAttrs (_: rec {
+      version = "0.2.1.3";
+      src = prev.fetchFromGitHub {
+        owner = "AcademySoftwareFoundation";
+        repo = "openapv";
+        tag = "v${version}-fix";
+        hash = "sha256-lc/x2dWh6T8c63siHB32ka+SPVYTTyaO4YrQ12EbGqw=";
+      };
+    });
   }
 )
