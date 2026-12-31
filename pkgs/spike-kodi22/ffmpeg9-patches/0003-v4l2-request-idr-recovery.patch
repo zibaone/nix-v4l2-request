@@ -1,9 +1,10 @@
 ffmpeg: reprise IDR bornee sur session V4L2 avortee (port FFmpeg 9 + HEVC).
 
 Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
-- pool et hw_frames_ctx propres a chaque session (contexte inerte prepare
-  avant de detacher l'ancien, pour garantir un chemin de reprise meme si
-  reinit() echoue avant de recreer le pool) ;
+- contexte de repli inerte prepare AVANT de detacher l'ancien hw_frames_ctx :
+  jamais de reutilisation de l'ancien pool aux fds perimes, ni de decodeur
+  sans pool si reinit() echoue ; sans repli (ENOMEM), aucune tentative
+  consommee et l'ancienne session reste terminale sans ioctl ;
 - invalidation de video_fd/media_fd au teardown (pas de double-close) ;
 - en etat terminal, descripteur inerte sans ioctl meme si les fd sont -1 :
   start_frame reste atteignable pour la reprise IDR ; queue_decode echoue
@@ -72,7 +73,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
          av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
          return -1;
-@@ -1440,6 +1447,105 @@
+@@ -1440,6 +1447,108 @@
      return ret;
  }
  
@@ -97,14 +98,12 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +
 +    AVBufferRef *spare = NULL;
 +
-+    ctx->recover_attempts++;
-+    av_log(avctx, AV_LOG_WARNING,
-+           "%s: restarting V4L2 session after error (attempt %d/%d)\n",
-+           __func__, ctx->recover_attempts, V4L2_REQUEST_MAX_RECOVER);
-+
 +    /* Preparer un contexte inerte avant de detacher l'ancien : en etat failed,
 +     * son pool ne fournit que des descripteurs sans fd ni ioctl, ce qui garantit
-+     * un chemin vers start_frame/retente de reprise meme si reinit() echoue. */
++     * un chemin vers start_frame/retente de reprise meme si reinit() echoue.
++     * Sans contexte de repli (ENOMEM), ne rien detacher et ne pas consommer
++     * une tentative : l'ancienne session reste dans son etat terminal sans
++     * ioctl jusqu'a un IDR ou la memoire sera disponible. */
 +    if (avctx->hw_device_ctx) {
 +        spare = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
 +        if (spare && ff_v4l2_request_frame_params(avctx, spare) < 0) {
@@ -112,13 +111,18 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +            spare = NULL;
 +        }
 +    }
++    if (!spare)
++        return AVERROR_INVALIDDATA;
++
++    ctx->recover_attempts++;
++    av_log(avctx, AV_LOG_WARNING,
++           "%s: restarting V4L2 session after error (attempt %d/%d)\n",
++           __func__, ctx->recover_attempts, V4L2_REQUEST_MAX_RECOVER);
 +
 +    ff_v4l2_request_uninit(avctx);
-+    /* Chaque session doit posseder son propre pool : un descripteur rendu au
-+     * pool de l'ancienne session apres fermeture du video_fd porterait des fds
-+     * et indices de buffers perimes. Sans contexte de repli, conserver l'ancien. */
-+    if (spare)
-+        av_buffer_unref(&avctx->hw_frames_ctx);
++    /* Chaque session possede son propre pool : le contexte de repli evite
++     * toute reutilisation de l'ancien pool aux fds perimes. */
++    av_buffer_unref(&avctx->hw_frames_ctx);
 +    ret = ctx->reinit(avctx);
 +    if (ret < 0) {
 +        av_log(avctx, AV_LOG_ERROR,
@@ -178,7 +182,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
  int ff_v4l2_request_uninit(AVCodecContext *avctx)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -1460,6 +1566,11 @@
+@@ -1460,6 +1569,11 @@
      if (ctx->media_fd >= 0)
          close(ctx->media_fd);
  
@@ -190,7 +194,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      return 0;
  }
  
-@@ -1618,6 +1729,13 @@
+@@ -1618,6 +1732,13 @@
      uint8_t *data;
      int ret;
  
@@ -204,7 +208,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      data = av_mallocz(size);
      if (!data)
          return NULL;
-@@ -1638,6 +1756,12 @@
+@@ -1638,6 +1759,12 @@
      req->capture.fd_plane1 = -1;
      req->capture_queued = 0;
  
