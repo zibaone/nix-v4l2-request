@@ -1,12 +1,13 @@
 ffmpeg: reprise IDR bornee sur session V4L2 avortee (port FFmpeg 9 + HEVC).
 
 Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
-- pool et hw_frames_ctx propres a chaque session (av_buffer_unref avant reinit)
-  pour ne jamais recycler un descripteur aux fds perimes ;
+- pool et hw_frames_ctx propres a chaque session (contexte inerte prepare
+  avant de detacher l'ancien, pour garantir un chemin de reprise meme si
+  reinit() echoue avant de recreer le pool) ;
 - invalidation de video_fd/media_fd au teardown (pas de double-close) ;
-- si le reopen echoue avant de recreer le pool, un hw_frames_ctx inerte est
-  installe (frame_params + ctx->failed) pour que l'IDR suivant atteigne
-  start_frame et puisse retenter recover() ; queue_decode echoue sans ioctl ;
+- en etat terminal, descripteur inerte sans ioctl meme si les fd sont -1 :
+  start_frame reste atteignable pour la reprise IDR ; queue_decode echoue
+  avant soumission ;
 - DPB HEVC : get_ref_pic_index renvoie -1 si reference active absente ;
   fill_dec_params borne chaque RPS a nb_refs et rejette un index manquant ;
   une reference RPL introuvable pose ctx->failed pour bloquer end_frame ;
@@ -71,7 +72,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      if (ioctl(ctx->video_fd, VIDIOC_G_FMT, &format) < 0) {
          av_log(avctx, AV_LOG_ERROR, "%s: get capture format failed, %s (%d)\n", __func__, strerror(errno), errno);
          return -1;
-@@ -1440,6 +1447,91 @@
+@@ -1440,6 +1447,105 @@
      return ret;
  }
  
@@ -94,15 +95,30 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +    if (!ctx->reinit || ctx->recover_attempts >= V4L2_REQUEST_MAX_RECOVER)
 +        return AVERROR_INVALIDDATA;
 +
++    AVBufferRef *spare = NULL;
++
 +    ctx->recover_attempts++;
 +    av_log(avctx, AV_LOG_WARNING,
 +           "%s: restarting V4L2 session after error (attempt %d/%d)\n",
 +           __func__, ctx->recover_attempts, V4L2_REQUEST_MAX_RECOVER);
++
++    /* Preparer un contexte inerte avant de detacher l'ancien : en etat failed,
++     * son pool ne fournit que des descripteurs sans fd ni ioctl, ce qui garantit
++     * un chemin vers start_frame/retente de reprise meme si reinit() echoue. */
++    if (avctx->hw_device_ctx) {
++        spare = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
++        if (spare && ff_v4l2_request_frame_params(avctx, spare) < 0) {
++            av_buffer_unref(&spare);
++            spare = NULL;
++        }
++    }
++
 +    ff_v4l2_request_uninit(avctx);
 +    /* Chaque session doit posseder son propre pool : un descripteur rendu au
 +     * pool de l'ancienne session apres fermeture du video_fd porterait des fds
-+     * et indices de buffers perimes. */
-+    av_buffer_unref(&avctx->hw_frames_ctx);
++     * et indices de buffers perimes. Sans contexte de repli, conserver l'ancien. */
++    if (spare)
++        av_buffer_unref(&avctx->hw_frames_ctx);
 +    ret = ctx->reinit(avctx);
 +    if (ret < 0) {
 +        av_log(avctx, AV_LOG_ERROR,
@@ -111,19 +127,14 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +        ctx->failed = 1;
 +        ctx->video_fd = -1;
 +        ctx->media_fd = -1;
-+        /* Meme si le reopen echoue avant de recreer le pool, conserver un
-+         * hw_frames_ctx avec pool inerte : l'IDR suivant atteint start_frame
-+         * et peut retenter la reprise au lieu de tomber sur l'allocateur
-+         * logiciel sans chemin de retablissement. */
-+        if (!avctx->hw_frames_ctx && avctx->hw_device_ctx) {
-+            AVBufferRef *ref = av_hwframe_ctx_alloc(avctx->hw_device_ctx);
-+            if (ref && ff_v4l2_request_frame_params(avctx, ref) >= 0)
-+                avctx->hw_frames_ctx = ref;
-+            else
-+                av_buffer_unref(&ref);
++        if (!avctx->hw_frames_ctx && spare) {
++            avctx->hw_frames_ctx = spare;
++            spare = NULL;
 +        }
++        av_buffer_unref(&spare);
 +        return AVERROR_INVALIDDATA;
 +    }
++    av_buffer_unref(&spare);
 +    return 0;
 +}
 +
@@ -137,7 +148,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +int ff_v4l2_request_rebind_frame(AVCodecContext *avctx, AVFrame *frame)
 +{
 +    AVHWFramesContext *hwfc;
-+    AVBufferRef *ref;
++    AVBufferRef *frames_ref, *ref;
 +
 +    if (!avctx || !frame || !avctx->hw_frames_ctx)
 +        return AVERROR(EINVAL);
@@ -146,16 +157,20 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
 +    if (!hwfc || !hwfc->pool)
 +        return AVERROR(EINVAL);
 +
++    frames_ref = av_buffer_ref(avctx->hw_frames_ctx);
 +    ref = av_buffer_pool_get(hwfc->pool);
-+    if (!ref)
++    if (!frames_ref || !ref) {
++        av_buffer_unref(&frames_ref);
++        av_buffer_unref(&ref);
 +        return AVERROR(ENOMEM);
++    }
 +
 +    av_buffer_unref(&frame->buf[0]);
++    av_buffer_unref(&frame->hw_frames_ctx);
 +    frame->buf[0] = ref;
 +    frame->data[0] = ref->data;
 +    frame->format = AV_PIX_FMT_DRM_PRIME;
-+    av_buffer_unref(&frame->hw_frames_ctx);
-+    frame->hw_frames_ctx = av_buffer_ref(avctx->hw_frames_ctx);
++    frame->hw_frames_ctx = frames_ref;
 +
 +    return 0;
 +}
@@ -163,7 +178,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
  int ff_v4l2_request_uninit(AVCodecContext *avctx)
  {
      V4L2RequestContext *ctx = avctx->internal->hwaccel_priv_data;
-@@ -1460,6 +1552,11 @@
+@@ -1460,6 +1566,11 @@
      if (ctx->media_fd >= 0)
          close(ctx->media_fd);
  
@@ -175,7 +190,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      return 0;
  }
  
-@@ -1618,6 +1715,13 @@
+@@ -1618,6 +1729,13 @@
      uint8_t *data;
      int ret;
  
@@ -189,7 +204,7 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      data = av_mallocz(size);
      if (!data)
          return NULL;
-@@ -1638,6 +1742,12 @@
+@@ -1638,6 +1756,12 @@
      req->capture.fd_plane1 = -1;
      req->capture_queued = 0;
  
