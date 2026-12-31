@@ -5,11 +5,11 @@ Port durci de nix-v4l2-request:fix/eperm-drmprime-erreurs @3ffb442 :
   pour ne jamais recycler un descripteur aux fds perimes ;
 - invalidation de video_fd/media_fd au teardown (pas de double-close) ;
 - en etat terminal, v4l2_request_frame_alloc renvoie un descripteur inerte sans
-  ioctl : start_frame reste atteignable pour declencher la reprise sur IDR ;
+  ioctl meme si les fd ont ete invalides par un reopen rate : start_frame reste
+  atteignable pour la reprise IDR suivante ; queue_decode echoue avant soumission ;
 - DPB HEVC : get_ref_pic_index renvoie -1 si reference active absente ;
   fill_dec_params borne chaque RPS a nb_refs et rejette un index manquant ;
-  une reference RPL introuvable pose ctx->failed pour empecher end_frame
-  de soumettre la tranche ;
+  une reference RPL introuvable pose ctx->failed pour bloquer end_frame ;
 - reprise bornee a 3 tentatives sur IDR/picture_idr, H.264 et HEVC ;
 - harnais etendu T0-T29 (T28 fd invalides, T29 pool neuf).
 
@@ -154,18 +154,21 @@ Genere sur la base exacte 0001+0002 en preservant les 3 gardes DPB
      return 0;
  }
  
-@@ -1618,6 +1701,10 @@
+@@ -1618,6 +1701,13 @@
      uint8_t *data;
      int ret;
  
-+    /* Jamais d'ioctl sur un fd ferme ou reaffecte. */
-+    if (ctx->video_fd < 0 || ctx->media_fd < 0)
++    /* Jamais d'ioctl sur un fd ferme ou reaffecte. En etat terminal, on
++     * autorise tout de meme un descripteur inerte (voir plus bas) pour que le
++     * prochain IDR puisse atteindre recover(), y compris apres un reopen rate
++     * qui a invalide les fd. */
++    if (!ctx->failed && (ctx->video_fd < 0 || ctx->media_fd < 0))
 +        return NULL;
 +
      data = av_mallocz(size);
      if (!data)
          return NULL;
-@@ -1638,6 +1725,12 @@
+@@ -1638,6 +1728,12 @@
      req->capture.fd_plane1 = -1;
      req->capture_queued = 0;
  
