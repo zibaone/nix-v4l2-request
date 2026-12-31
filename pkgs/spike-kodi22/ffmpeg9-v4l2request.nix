@@ -33,7 +33,10 @@ let
     inherit src;
     # Les patchs 8.1.2 de nixpkgs ne s'appliquent pas sur 9.0.2 : serie rebasee
     # consolidee en un seul diff, verifie par `patch -p1 --dry-run --fuzz=0`.
-    patches = [ ./ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch ];
+    patches = [
+      ./ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch
+      ./ffmpeg9-patches/0002-hevc-dpb-null-guard.patch
+    ];
     # Deux options du configure de nixpkgs 8.1.2 ont disparu en 9.0.2
     # (`--disable-libcelt` annonce "Unknown option" par ./configure).
     configureFlags =
