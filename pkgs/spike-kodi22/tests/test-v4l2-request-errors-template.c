@@ -31,6 +31,16 @@ static void av_buffer_unref(AVBufferRef **ref)
         *ref = NULL;
     }
 }
+static AVBufferRef *av_buffer_ref(AVBufferRef *ref)
+{
+    AVBufferRef *copy;
+    if (!ref)
+        return NULL;
+    copy = calloc(1, sizeof(*copy));
+    copy->data = ref->data;
+    copy->free = mock_buf_free;
+    return copy;
+}
 static AVBufferRef *av_buffer_pool_get(void *pool)
 {
     MockPool *p = pool;
@@ -39,8 +49,10 @@ static AVBufferRef *av_buffer_pool_get(void *pool)
     return p->alloc(p->opaque);
 }
 typedef struct AVCodecInternal { void *hwaccel_priv_data; } AVCodecInternal;
-typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; } AVCodecContext;
-typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; } AVFrame;
+typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; AVBufferRef *hw_device_ctx; } AVCodecContext;
+static AVBufferRef *av_hwframe_ctx_alloc(AVBufferRef *device_ctx) { (void)device_ctx; return calloc(1, sizeof(AVBufferRef)); }
+static int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx) { (void)avctx; (void)hw_frames_ctx; return 0; }
+typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; AVBufferRef *hw_frames_ctx; } AVFrame;
 
 enum AVHWDeviceType { AV_HWDEVICE_TYPE_DRM = 0 };
 static int ff_decode_get_hw_frames_ctx(AVCodecContext *avctx, enum AVHWDeviceType type)
