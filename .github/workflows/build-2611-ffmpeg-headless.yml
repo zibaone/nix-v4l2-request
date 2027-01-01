@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           drvs="/nix/store/${DRV} /nix/store/q4l86rkxnwflscczclpwps3r0iv11538-pipewire-1.6.12.drv"
-          outputs=$(for d in $drvs; do nix-store -q --outputs "$d"; done)
+          outputs=$(for d in $drvs; do nix-store -q --outputs "$d"; done | while read -r p; do [ -e "$p" ] && echo "$p"; done)
           paths=$(nix path-info -r $outputs)
           cachix push "$CACHE" $paths
           for p in $outputs; do
