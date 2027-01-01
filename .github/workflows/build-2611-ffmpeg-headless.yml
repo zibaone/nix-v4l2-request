@@ -66,15 +66,15 @@ jobs:
             nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/'"$NIXPKGS_2611"'";
             v4l2 = builtins.getFlake "path:'"$(pwd)"'";
             pkgs = import nixpkgs { system = "aarch64-linux"; overlays = [ v4l2.overlays.default v4l2.overlays.kiosk ]; };
-          in { ffmpegHeadless = pkgs.ffmpeg-headless; pipewire = pkgs.pipewire; }'
+          in { ffmpegHeadless = pkgs.ffmpeg-headless; pipewire = pkgs.pipewire; wireplumber = pkgs.wireplumber; }'
           got=$(nix eval --impure --raw --expr "($expr).ffmpegHeadless.drvPath")
           echo "drv: $got"
           test "$got" = "/nix/store/${DRV}"
           s=$(date +%s)
           out=$(nix build -L --no-link --print-out-paths --impure \
-            --expr "($expr).ffmpegHeadless" --expr "($expr).pipewire")
+            --expr "($expr).ffmpegHeadless" --expr "($expr).pipewire" --expr "($expr).wireplumber")
           d=$(( $(date +%s) - s ))
-          echo "| ffmpeg-headless + pipewire 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ffmpeg-headless + pipewire + wireplumber 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
           echo "out=$out" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publier les sorties au cache
@@ -82,7 +82,7 @@ jobs:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          drvs="/nix/store/${DRV} /nix/store/q4l86rkxnwflscczclpwps3r0iv11538-pipewire-1.6.12.drv"
+          drvs="/nix/store/${DRV} /nix/store/q4l86rkxnwflscczclpwps3r0iv11538-pipewire-1.6.12.drv /nix/store/lihaagv908vlj8b1gkfnmvlg8xfqz9z8-wireplumber-0.5.19.drv"
           outputs=$(for d in $drvs; do nix-store -q --outputs "$d"; done | while read -r p; do [ -e "$p" ] && echo "$p"; done)
           paths=$(nix path-info -r $outputs)
           cachix push "$CACHE" $paths
