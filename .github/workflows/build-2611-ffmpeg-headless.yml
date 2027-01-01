@@ -71,17 +71,19 @@ jobs:
           echo "drv: $got"
           test "$got" = "/nix/store/${DRV}"
           s=$(date +%s)
-          out=$(nix build -L --no-link --print-out-paths --impure --expr "$expr")
+          out=$(nix build -L --no-link --print-out-paths --impure \
+            --expr "$expr" --expr "${expr}.pipewire")
           d=$(( $(date +%s) - s ))
-          echo "| ffmpeg-headless 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| ffmpeg-headless + pipewire 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
           echo "out=$out" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publier out + toutes les sorties au cache
+      - name: Publier les sorties au cache
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          outputs=$(nix-store -q --outputs "/nix/store/${DRV}")
+          drvs="/nix/store/${DRV} /nix/store/q4l86rkxnwflscczclpwps3r0iv11538-pipewire-1.6.12.drv"
+          outputs=$(for d in $drvs; do nix-store -q --outputs "$d"; done)
           paths=$(nix path-info -r $outputs)
           cachix push "$CACHE" $paths
           for p in $outputs; do
