@@ -1,0 +1,92 @@
+name: build-2611-ffmpeg-headless
+
+# Méthode habituelle : le `ffmpeg-headless` 9.0.2 custom (overlays default +
+# kiosk, doCheck=false, openapv 0.2.1.3) est construit sur runner ARM natif
+# et poussé au cache `nixelec`, pour que l'assemblage final HavenOS
+# 26.11-kodi22 sous qemu le substitue au lieu de compiler ~1500 fichiers C.
+#
+# Drv exact vérifié : /nix/store/173rd42l26xh4p31a5lakf9af4qaz4k8-ffmpeg-headless-9.0.2.drv
+# reproductible depuis nixpkgs c8885d2a + les deux overlays de ce dépôt.
+
+on:
+  push:
+    branches: [ci/2611-ffmpeg-headless-cache]
+    paths:
+      - '.github/workflows/build-2611-ffmpeg-headless.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NIXPKGS_2611: c8885d2a398f53541d10ffc942829889bb43c941
+  DRV: 173rd42l26xh4p31a5lakf9af4qaz4k8-ffmpeg-headless-9.0.2.drv
+  CACHE: nixelec
+
+jobs:
+  build-ffmpeg-headless-aarch64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Disque — monter /mnt sur /nix si c'est un volume séparé
+        run: |
+          df -h / /mnt || true
+          if [ -d /mnt ] && [ "$(df --output=target /mnt | tail -1)" = "/mnt" ]; then
+            sudo mkdir -p /mnt/nix /nix
+            sudo mount --bind /mnt/nix /nix
+          fi
+          df -h /
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = 4
+            cores = 0
+            extra-substituters = https://nixelec.cachix.org https://havenos.cachix.org
+            extra-trusted-public-keys = nixelec.cachix.org-1:W/JkOyH/43VZOFThQ8PFV3qqB+Uc5x+kwUramtaSMD4= havenos.cachix.org-1:L2SPVHWeT11OzM2lhqGj4Z/JG5a/zfajj0OxR4HlYr4=
+
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHE }}
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          skipPush: true
+
+      - name: Vérifier le drv exact et builder
+        id: build
+        run: |
+          set -euo pipefail
+          expr='let
+            nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/'"$NIXPKGS_2611"'";
+            v4l2 = builtins.getFlake "path:'"$(pwd)"'";
+            pkgs = import nixpkgs { system = "aarch64-linux"; overlays = [ v4l2.overlays.default v4l2.overlays.kiosk ]; };
+          in pkgs.ffmpeg-headless'
+          got=$(nix eval --impure --raw --expr "$expr.drvPath")
+          echo "drv: $got"
+          test "$got" = "/nix/store/${DRV}"
+          s=$(date +%s)
+          out=$(nix build -L --no-link --print-out-paths --impure --expr "$expr")
+          d=$(( $(date +%s) - s ))
+          echo "| ffmpeg-headless 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
+          echo "out=$out" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier out + toutes les sorties au cache
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          outputs=$(nix-store -q --outputs "/nix/store/${DRV}")
+          paths=$(nix path-info -r $outputs)
+          cachix push "$CACHE" $paths
+          for p in $outputs; do
+            h=$(basename "$p" | cut -c1-32)
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://${CACHE}.cachix.org/${h}.narinfo")
+            echo "narinfo ${h} : HTTP $code"
+            test "$code" = "200"
+          done
