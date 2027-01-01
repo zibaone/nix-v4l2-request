@@ -66,13 +66,13 @@ jobs:
             nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/'"$NIXPKGS_2611"'";
             v4l2 = builtins.getFlake "path:'"$(pwd)"'";
             pkgs = import nixpkgs { system = "aarch64-linux"; overlays = [ v4l2.overlays.default v4l2.overlays.kiosk ]; };
-          in pkgs.ffmpeg-headless'
-          got=$(nix eval --impure --raw --expr "$expr.drvPath")
+          in { ffmpegHeadless = pkgs.ffmpeg-headless; pipewire = pkgs.pipewire; }'
+          got=$(nix eval --impure --raw --expr "($expr).ffmpegHeadless.drvPath")
           echo "drv: $got"
           test "$got" = "/nix/store/${DRV}"
           s=$(date +%s)
           out=$(nix build -L --no-link --print-out-paths --impure \
-            --expr "$expr" --expr "${expr}.pipewire")
+            --expr "($expr).ffmpegHeadless" --expr "($expr).pipewire")
           d=$(( $(date +%s) - s ))
           echo "| ffmpeg-headless + pipewire 26.11 | ${d}s |" >> "$GITHUB_STEP_SUMMARY"
           echo "out=$out" >> "$GITHUB_STEP_SUMMARY"
