@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -49,7 +50,7 @@ static AVBufferRef *av_buffer_pool_get(void *pool)
     return p->alloc(p->opaque);
 }
 typedef struct AVCodecInternal { void *hwaccel_priv_data; } AVCodecInternal;
-typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; AVBufferRef *hw_device_ctx; } AVCodecContext;
+typedef struct AVCodecContext { AVCodecInternal *internal; AVBufferRef *hw_frames_ctx; AVBufferRef *hw_device_ctx; int active_thread_type; } AVCodecContext;
 static AVBufferRef dummy_device_ctx;
 static AVHWFramesContext spare_hwfc;
 static AVBufferRef *mock_spare_alloc(void *opaque)
@@ -76,7 +77,7 @@ static int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_f
     hwfc->pool = &spare_pool;
     return 0;
 }
-typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; AVBufferRef *hw_frames_ctx; } AVFrame;
+typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; int width, height; size_t crop_left, crop_top, crop_right, crop_bottom; AVBufferRef *hw_frames_ctx; } AVFrame;
 
 enum AVHWDeviceType { AV_HWDEVICE_TYPE_DRM = 0 };
 static int ff_decode_get_hw_frames_ctx(AVCodecContext *avctx, enum AVHWDeviceType type)
@@ -105,6 +106,7 @@ typedef struct AVDRMFrameDescriptor {
     AVDRMObjectDescriptor objects[4];
     int nb_layers;
     AVDRMLayerDescriptor layers[4];
+    uint64_t diag_image_id;
 } AVDRMFrameDescriptor;
 
 enum AVPixelFormat {
@@ -178,7 +180,20 @@ typedef struct V4L2RequestDescriptor {
     V4L2RequestBuffer output;
     V4L2RequestBuffer capture;
     int capture_queued;
+    uint64_t diag_magic, diag_image_id;
 } V4L2RequestDescriptor;
+
+#define FF_V4L2_REQUEST_DIAG_MAGIC 0x4146424352494147ULL
+static uint64_t ff_v4l2_request_diag_next_image_id(void)
+{
+    static uint64_t next;
+    return ++next;
+}
+static void afbc_diag_log(AVCodecContext *avctx, const char *stage, AVFrame *frame,
+                          V4L2RequestDescriptor *req, int with_desc)
+{
+    (void)avctx; (void)stage; (void)frame; (void)req; (void)with_desc;
+}
 
 static char last_error_log[2048];
 static int log_count;

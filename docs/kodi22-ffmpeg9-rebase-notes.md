@@ -442,3 +442,41 @@ uniquement `checkPhase` (tout en gardant `doCheck = true`, sinon
 `nativeCheckInputs` / `gtest` disparait et `FindGtest.cmake:75` echoue au
 configure). Les gardes restent couvertes par `checks.*.ffmpeg9-*` et `postPatch`.
 
+
+### Collecte des sondes C `AFBC-DIAG-*` (branche `diag/afbc-drm-descriptor-20270102`)
+
+`<loglevel>1</loglevel>` est obligatoire dans `advancedsettings.xml` :
+`xbmc/cores/FFmpeg.cpp:97` retourne avant tout `av_log` (y compris
+`AV_LOG_WARNING`) quand `m_logLevel <= LOG_LEVEL_NORMAL`. Sans cette
+élévation, les sondes `AFBC-DIAG-DESC` côté FFmpeg sont muettes et la
+corrélation FFmpeg↔Kodi est impossible.
+
+Chaque image décodée dans le couple FFmpeg v4l2-request / Kodi reconstruit
+ensemble porte un identifiant monotone `img=` attaché au
+`V4L2RequestDescriptor` et propagé dans `AVDRMFrameDescriptor.diag_image_id`.
+Ce champ est initialisé à zéro par `av_buffer_allocz()` dans ce couple, puis
+renseigné par le décodeur v4l2-request. Les producteurs externes de
+`AV_PIX_FMT_DRM_PRIME` ne sont pas tenus de le renseigner : `img=0` signifie
+identité inconnue. Une image avec `img=0` ne produit aucune ligne de sonde et
+ne consomme aucun budget.
+
+L'identifiant est relevé à `geometry`, `finalized`, `fifo` (sortie de
+`av_container_fifo_read`), `picture`, `descriptor`/`cache`/`AddFB2` et `plane`.
+La sonde `commit` retrouve l'identifiant par le `FB_ID` vidéo mémorisé lors de
+`PrepareBuffer()`. La jointure se fait d'abord sur `img=`, puis par comparaison
+de la signature géométrique `sig=`, de la signature DRM seule `sig_drm=` et
+de l'identité DMA-BUF `(dev, ino)`.
+
+L'échantillonnage prend une seule décision par image, partagée entre les
+sondes FFmpeg et Kodi à partir de `img=`. `GLOBAL_CAP = 96` est un budget de
+décisions par image : au plus 96 images distinctes sont échantillonnées.
+Chaque image retenue peut produire plusieurs lignes de détail. Les sondes
+gardent 64 décisions récentes en anneau ; évincer une entrée ne recrédite
+jamais le budget global. Une identité nulle ne crée pas d'entrée.
+
+Sur `commit`, `gui_fb` et `video_fb` désignent les `FB_ID` effectifs des plans
+GUI et vidéo dans la requête finalement soumise, distincts de `commit_fb_id`
+(le FB GBM passé en argument). `video_src_*` décrit les valeurs et la présence
+des propriétés `SRC_*` de `m_video_plane`; `submitted_src_*` décrit celles du
+plan de sortie `outputPlane`. Les champs `test_ret`, `test_errno` et `fallback`
+documentent le test `TEST_ONLY` et son éventuel repli.

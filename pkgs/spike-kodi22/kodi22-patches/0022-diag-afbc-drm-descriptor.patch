@@ -1,0 +1,673 @@
+--- /dev/null
++++ b/xbmc/utils/AFbcDiagProbe.h
+@@ -0,0 +1,162 @@
++#pragma once
++
++// Sonde C de diagnostic : une décision partagée par img pour toutes les
++// étapes Kodi. Le budget compte au plus 96 images distinctes et ne se
++// recrédite jamais lors de l'éviction d'un slot.
++
++#include <libavutil/hwcontext_drm.h>
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <mutex>
++#include <optional>
++#include <sys/stat.h>
++#include <time.h>
++#include <utility>
++
++namespace AFBC_DIAG
++{
++constexpr unsigned SLOTS = 64;
++constexpr unsigned GLOBAL_CAP = 96;
++
++struct Slot
++{
++  uint64_t img{0};
++  bool allow{false};
++  bool used{false};
++};
++
++inline std::mutex g_mutex;
++inline std::array<Slot, SLOTS> g_slots{};
++inline unsigned g_next{0};
++inline unsigned g_global{0};
++inline std::array<std::pair<uint32_t, uint64_t>, SLOTS> g_fbImages{};
++inline unsigned g_fbNext{0};
++
++inline uint64_t Mix(uint64_t hash, uint64_t value)
++{
++  return (hash ^ value) * 1099511628211ULL;
++}
++
++inline int Clamp(int n)
++{
++  return std::clamp<int>(n, 0, AV_DRM_MAX_PLANES);
++}
++
++inline uint64_t SignatureDrm(const AVDRMFrameDescriptor* desc)
++{
++  uint64_t sig = 14695981039346656037ULL;
++  const int nbObjects = desc ? Clamp(desc->nb_objects) : 0;
++  const int nbLayers = desc ? Clamp(desc->nb_layers) : 0;
++
++  sig = Mix(sig, desc ? static_cast<uint64_t>(desc->nb_objects) : 0);
++  for (int object = 0; desc && object < nbObjects; ++object)
++  {
++    sig = Mix(sig, static_cast<uint64_t>(desc->objects[object].size));
++    sig = Mix(sig, static_cast<uint64_t>(desc->objects[object].format_modifier));
++  }
++
++  sig = Mix(sig, desc ? static_cast<uint64_t>(desc->nb_layers) : 0);
++  for (int layerIndex = 0; desc && layerIndex < nbLayers; ++layerIndex)
++  {
++    const AVDRMLayerDescriptor& layer = desc->layers[layerIndex];
++    sig = Mix(sig, static_cast<uint64_t>(layer.format));
++    sig = Mix(sig, static_cast<uint64_t>(layer.nb_planes));
++    for (int plane = 0; plane < Clamp(layer.nb_planes); ++plane)
++    {
++      sig = Mix(sig, static_cast<uint64_t>(layer.planes[plane].object_index));
++      sig = Mix(sig, static_cast<uint64_t>(layer.planes[plane].offset));
++      sig = Mix(sig, static_cast<uint64_t>(layer.planes[plane].pitch));
++    }
++  }
++
++  return sig;
++}
++
++inline uint64_t Signature(const AVDRMFrameDescriptor* desc, uint64_t width, uint64_t height,
++                          uint64_t left, uint64_t top, uint64_t right, uint64_t bottom)
++{
++  uint64_t sig = SignatureDrm(desc);
++  sig = Mix(sig, width);
++  sig = Mix(sig, height);
++  sig = Mix(sig, left);
++  sig = Mix(sig, top);
++  sig = Mix(sig, right);
++  return Mix(sig, bottom);
++}
++
++inline bool ShouldLog(uint64_t img)
++{
++  if (!img)
++    return false;
++
++  std::lock_guard<std::mutex> lock(g_mutex);
++  for (const Slot& slot : g_slots)
++  {
++    if (slot.used && slot.img == img)
++      return slot.allow;
++  }
++
++  Slot& slot = g_slots[g_next++ % SLOTS];
++  slot.img = img;
++  slot.used = true;
++  slot.allow = g_global < GLOBAL_CAP;
++  if (slot.allow)
++    ++g_global;
++  return slot.allow;
++}
++
++inline void RememberFb(uint32_t fbId, uint64_t img)
++{
++  if (!fbId || !img)
++    return;
++
++  std::lock_guard<std::mutex> lock(g_mutex);
++  for (auto& entry : g_fbImages)
++  {
++    if (entry.first == fbId)
++    {
++      entry.second = img;
++      return;
++    }
++  }
++  g_fbImages[g_fbNext++ % SLOTS] = {fbId, img};
++}
++
++inline uint64_t ImageForFb(uint64_t fbId)
++{
++  if (!fbId || fbId > UINT32_MAX)
++    return 0;
++
++  std::lock_guard<std::mutex> lock(g_mutex);
++  for (const auto& entry : g_fbImages)
++  {
++    if (entry.first == static_cast<uint32_t>(fbId))
++      return entry.second;
++  }
++  return 0;
++}
++
++inline int64_t NowNs()
++{
++  timespec ts{};
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
++         static_cast<int64_t>(ts.tv_nsec);
++}
++
++inline bool Stat(int fd, uint64_t& dev, uint64_t& ino)
++{
++  struct stat st{};
++  if (fd < 0 || fstat(fd, &st) != 0)
++  {
++    dev = 0;
++    ino = 0;
++    return false;
++  }
++  dev = static_cast<uint64_t>(st.st_dev);
++  ino = static_cast<uint64_t>(st.st_ino);
++  return true;
++}
++} // namespace AFBC_DIAG
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -18,6 +18,7 @@
+ #include "settings/SettingsComponent.h"
+ #include "settings/lib/Setting.h"
+ #include "threads/SingleLock.h"
++#include "utils/AFbcDiagProbe.h"
+ #include "utils/CPUInfo.h"
+ #include "utils/StringUtils.h"
+ #include "utils/log.h"
+@@ -31,6 +32,7 @@
+ {
+ #include <libavcodec/avcodec.h>
+ #include <libavutil/error.h>
++#include <libavutil/hwcontext_drm.h>
+ #include <libavutil/imgutils.h>
+ #include <libavutil/opt.h>
+ #include <libavutil/pixdesc.h>
+@@ -562,6 +564,29 @@
+   pVideoPicture->m_rightOffset = m_pFrame->crop_right;
+   pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;
+ 
++  // Sonde C de diagnostic : identifiant image et signatures communs avec FFmpeg.
++  if (m_pFrame->format == AV_PIX_FMT_DRM_PRIME && m_pFrame->data[0])
++  {
++    const auto* desc = reinterpret_cast<const AVDRMFrameDescriptor*>(m_pFrame->data[0]);
++    uint64_t dev = 0, ino = 0;
++    if (desc->nb_objects > 0 && desc->nb_objects <= AV_DRM_MAX_PLANES)
++      AFBC_DIAG::Stat(desc->objects[0].fd, dev, ino);
++
++    const uint64_t sig = AFBC_DIAG::Signature(
++        desc, pVideoPicture->iWidth, pVideoPicture->iHeight, pVideoPicture->m_xOffset,
++        pVideoPicture->m_yOffset, pVideoPicture->m_rightOffset,
++        pVideoPicture->m_bottomOffset);
++    const uint64_t sigDrm = AFBC_DIAG::SignatureDrm(desc);
++    if (AFBC_DIAG::ShouldLog(desc->diag_image_id))
++      CLog::Log(LOGWARNING,
++                "AFBC-DIAG-KODI picture img={} sig={:#018x} sig_drm={:#018x} "
++                "t_ns={} dev={} ino={} frame={}x{} crop={},{},{},{} format={}",
++                desc->diag_image_id, sig, sigDrm, AFBC_DIAG::NowNs(), dev, ino,
++                pVideoPicture->iWidth, pVideoPicture->iHeight, pVideoPicture->m_xOffset,
++                pVideoPicture->m_yOffset, pVideoPicture->m_rightOffset,
++                pVideoPicture->m_bottomOffset, m_pFrame->format);
++  }
++
+   double aspect_ratio = 0;
+   AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
+   if (pixel_aspect.num)
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "ServiceBroker.h"
+ #include "cores/VideoPlayer/Buffers/VideoBufferDRMPRIME.h"
++#include "utils/AFbcDiagProbe.h"
+ #include "utils/log.h"
+ #include "windowing/WinSystem.h"
+ #include "windowing/gbm/drm/DRMAtomic.h"
+@@ -22,6 +23,23 @@
+ using namespace KODI::WINDOWING::GBM;
+ using namespace DRMPRIME;
+ 
++namespace
++{
++// Sonde C de diagnostic : identité image et signatures pour les étapes Kodi.
++uint64_t AfbcDiagImage(const AVDRMFrameDescriptor* desc)
++{
++  return desc ? desc->diag_image_id : 0;
++}
++
++uint64_t AfbcDiagSignature(const AVDRMFrameDescriptor* desc,
++                           CVideoBufferDRMPRIME* buffer)
++{
++  return AFBC_DIAG::Signature(desc, buffer->GetWidth(), buffer->GetHeight(),
++                              buffer->GetXOffset(), buffer->GetYOffset(),
++                              buffer->GetRightOffset(), buffer->GetBottomOffset());
++}
++} // namespace
++
+ CVideoLayerBridgeDRMPRIME::CVideoLayerBridgeDRMPRIME(std::shared_ptr<CDRMAtomic> drm)
+   : m_DRM(std::move(drm))
+ {
+@@ -103,13 +121,91 @@
+       DRMPRIME::GetDmaBufIdentity(buffer->GetDescriptor(), buffer->GetWidth(), buffer->GetHeight());
+   if (!identity)
+   {
++    const AVDRMFrameDescriptor* desc = buffer->GetDescriptor();
++    const uint64_t img = AfbcDiagImage(desc);
++    if (AFBC_DIAG::ShouldLog(img))
++      CLog::Log(LOGWARNING, "AFBC-DIAG-KODI reject img={} t_ns={} GetDmaBufIdentity failed",
++                img, AFBC_DIAG::NowNs());
+     buffer->ReleaseDescriptor();
+     CLog::Log(LOGERROR, "CVideoLayerBridgeDRMPRIME::{} - failed to identify buffer memory",
+               __FUNCTION__);
+     return false;
+   }
+ 
++  // Sonde C de diagnostic : relève du descripteur avant le choix cache hit/miss.
++  {
++    const AVDRMFrameDescriptor* desc = buffer->GetDescriptor();
++    const uint64_t img = AfbcDiagImage(desc);
++    const uint64_t sig = AfbcDiagSignature(desc, buffer);
++    const uint64_t sigDrm = AFBC_DIAG::SignatureDrm(desc);
++    uint64_t dev = 0, ino = 0;
++
++    if (desc && desc->nb_objects > 0 && desc->nb_objects <= AV_DRM_MAX_PLANES)
++      AFBC_DIAG::Stat(desc->objects[0].fd, dev, ino);
++
++    if (AFBC_DIAG::ShouldLog(img))
++    {
++      CLog::Log(LOGWARNING,
++                "AFBC-DIAG-KODI descriptor img={} sig={:#018x} sig_drm={:#018x} "
++                "t_ns={} dev={} ino={} objects={} layers={}",
++                img, sig, sigDrm, AFBC_DIAG::NowNs(), dev, ino,
++                desc ? desc->nb_objects : 0, desc ? desc->nb_layers : 0);
++
++      if (desc)
++      {
++        for (int object = 0; object < AFBC_DIAG::Clamp(desc->nb_objects); ++object)
++        {
++          uint64_t objectDev = 0, objectIno = 0;
++          const bool statRet = AFBC_DIAG::Stat(desc->objects[object].fd, objectDev, objectIno);
++          CLog::Log(LOGWARNING,
++                    "AFBC-DIAG-KODI object img={} index={} fd={} stat={} dev={} ino={} "
++                    "size={} modifier={:#x}",
++                    img, object, desc->objects[object].fd, statRet, objectDev, objectIno,
++                    desc->objects[object].size, desc->objects[object].format_modifier);
++        }
++
++        for (int layerIndex = 0; layerIndex < AFBC_DIAG::Clamp(desc->nb_layers); ++layerIndex)
++        {
++          const AVDRMLayerDescriptor& layer = desc->layers[layerIndex];
++          CLog::Log(LOGWARNING, "AFBC-DIAG-KODI layer img={} index={} format={:#x} planes={}",
++                    img, layerIndex, layer.format, layer.nb_planes);
++
++          for (int plane = 0; plane < AFBC_DIAG::Clamp(layer.nb_planes); ++plane)
++          {
++            const int object = layer.planes[plane].object_index;
++            const bool valid =
++                object >= 0 && object < desc->nb_objects && object < AV_DRM_MAX_PLANES;
++            CLog::Log(LOGWARNING,
++                      "AFBC-DIAG-KODI plane img={} index={} object={} valid={} offset={} pitch={}",
++                      img, plane, object, valid, layer.planes[plane].offset,
++                      layer.planes[plane].pitch);
++          }
++        }
++      }
++    }
++  }
++
+   uint32_t fbId = m_fbCache.Lookup(*identity);
++  {
++    const AVDRMFrameDescriptor* desc = buffer->GetDescriptor();
++    const uint64_t img = AfbcDiagImage(desc);
++    const uint64_t sig = AfbcDiagSignature(desc, buffer);
++    const uint64_t sigDrm = AFBC_DIAG::SignatureDrm(desc);
++    uint64_t dev = 0, ino = 0;
++
++    if (desc && desc->nb_objects > 0 && desc->nb_objects <= AV_DRM_MAX_PLANES)
++      AFBC_DIAG::Stat(desc->objects[0].fd, dev, ino);
++
++    if (AFBC_DIAG::ShouldLog(img))
++      CLog::Log(LOGWARNING,
++                "AFBC-DIAG-KODI cache img={} sig={:#018x} sig_drm={:#018x} "
++                "t_ns={} dev={} ino={} hit={} fb={} objects={} size={}x{} format={:#x} "
++                "ino0={} ino1={} modifier0={:#x}",
++                img, sig, sigDrm, AFBC_DIAG::NowNs(), dev, ino, fbId != 0, fbId,
++                identity->nbObjects, identity->width, identity->height, identity->format,
++                identity->inode[0], identity->inode[1], identity->modifier[0]);
++  }
++
+   if (!fbId)
+   {
+     fbId = CreateFramebuffer(buffer);
+@@ -127,6 +223,13 @@
+   else
+     m_fb_id = fbId;
+ 
++  // Relier le FB présenté à l'identifiant de l'image pour la sonde commit.
++  if (buffer->AcquireDescriptor())
++  {
++    AFBC_DIAG::RememberFb(m_fb_id, AfbcDiagImage(buffer->GetDescriptor()));
++    buffer->ReleaseDescriptor();
++  }
++
+   // reap after the id shift so protection covers the new presented pair
+   for (uint32_t doomed : m_fbCache.Reap({m_fb_id, m_prev_fb_id}))
+     drmModeRmFB(m_DRM->GetFileDescriptor(), doomed);
+@@ -143,7 +246,17 @@
+   uint64_t modifier[4] = {};
+   int ret = 0;
+ 
+-  // convert Prime FD to GEM handle
++  // Sonde C de diagnostic : borner les parcours du descripteur.
++  if (!descriptor || descriptor->nb_objects <= 0 ||
++      descriptor->nb_objects > AV_DRM_MAX_PLANES || descriptor->nb_layers <= 0 ||
++      descriptor->nb_layers > AV_DRM_MAX_PLANES)
++    return 0;
++
++  const uint64_t afbcDiagImg = AfbcDiagImage(descriptor);
++  const uint64_t afbcDiagSig = AfbcDiagSignature(descriptor, buffer);
++  const uint64_t afbcDiagSigDrm = AFBC_DIAG::SignatureDrm(descriptor);
++  const bool afbcDiagLog = AFBC_DIAG::ShouldLog(afbcDiagImg);
++
+   for (int object = 0; object < descriptor->nb_objects; object++)
+   {
+     ret = drmPrimeFDToHandle(m_DRM->GetFileDescriptor(), descriptor->objects[object].fd,
+@@ -161,11 +274,19 @@
+   if (ret == 0)
+   {
+     AVDRMLayerDescriptor* layer = &descriptor->layers[0];
++    if (layer->nb_planes < 0 || layer->nb_planes > AV_DRM_MAX_PLANES)
++      ret = -EINVAL;
+ 
+-    for (int plane = 0; plane < layer->nb_planes; plane++)
++    for (int plane = 0; ret == 0 && plane < layer->nb_planes; plane++)
+     {
+-      int object = layer->planes[plane].object_index;
+-      uint32_t handle = objectHandles[object];
++      const int object = layer->planes[plane].object_index;
++      if (object < 0 || object >= descriptor->nb_objects || object >= AV_DRM_MAX_PLANES)
++      {
++        ret = -EINVAL;
++        break;
++      }
++
++      const uint32_t handle = objectHandles[object];
+       if (handle)
+       {
+         handles[plane] = handle;
+@@ -175,29 +296,44 @@
+       }
+     }
+ 
+-    if (modifier[0] && modifier[0] != DRM_FORMAT_MOD_INVALID)
+-      flags = DRM_MODE_FB_MODIFIERS;
++    if (ret == 0)
++    {
++      if (modifier[0] && modifier[0] != DRM_FORMAT_MOD_INVALID)
++        flags = DRM_MODE_FB_MODIFIERS;
+ 
+-    // add the video frame FB
+-    // Le tampon decode couvre la zone codee entiere : on ajoute les quatre
+-    // marges de crop a la taille visible avant de creer le framebuffer.
+-    ret = drmModeAddFB2WithModifiers(m_DRM->GetFileDescriptor(),
+-                                     buffer->GetWidth() + buffer->GetXOffset() +
+-                                         buffer->GetRightOffset(),
+-                                     buffer->GetHeight() + buffer->GetYOffset() +
+-                                         buffer->GetBottomOffset(),
+-                                     layer->format, handles, pitches, offsets, modifier, &fbId,
+-                                     flags);
+-    if (ret < 0)
+-      CLog::Log(LOGERROR,
+-                "CVideoLayerBridgeDRMPRIME::{} - failed to add fb, format {:#x} modifier {:#x} "
+-                "ret = {}",
+-                __FUNCTION__, layer->format, modifier[0], ret);
++      if (afbcDiagLog)
++        CLog::Log(LOGWARNING,
++                  "AFBC-DIAG-KODI AddFB2 img={} sig={:#018x} sig_drm={:#018x} "
++                  "width={} height={} format={:#x} handles={},{},{},{} "
++                  "pitches={},{},{},{} offsets={},{},{},{} modifiers={:#x},{:#x},{:#x},{:#x} "
++                  "flags={:#x}",
++                  afbcDiagImg, afbcDiagSig, afbcDiagSigDrm,
++                  buffer->GetWidth() + buffer->GetXOffset() + buffer->GetRightOffset(),
++                  buffer->GetHeight() + buffer->GetYOffset() + buffer->GetBottomOffset(),
++                  layer->format, handles[0], handles[1], handles[2], handles[3], pitches[0],
++                  pitches[1], pitches[2], pitches[3], offsets[0], offsets[1], offsets[2],
++                  offsets[3], modifier[0], modifier[1], modifier[2], modifier[3], flags);
++
++      ret = drmModeAddFB2WithModifiers(
++          m_DRM->GetFileDescriptor(),
++          buffer->GetWidth() + buffer->GetXOffset() + buffer->GetRightOffset(),
++          buffer->GetHeight() + buffer->GetYOffset() + buffer->GetBottomOffset(),
++          layer->format, handles, pitches, offsets, modifier, &fbId, flags);
++
++      if (afbcDiagLog)
++        CLog::Log(LOGWARNING,
++                  "AFBC-DIAG-KODI AddFB2 img={} sig={:#018x} sig_drm={:#018x} "
++                  "t_ns={} result={} fbId={}",
++                  afbcDiagImg, afbcDiagSig, afbcDiagSigDrm, AFBC_DIAG::NowNs(), ret, fbId);
++
++      if (ret < 0)
++        CLog::Log(LOGERROR,
++                  "CVideoLayerBridgeDRMPRIME::{} - failed to add fb, format {:#x} modifier {:#x} "
++                  "ret = {}",
++                  __FUNCTION__, layer->format, modifier[0], ret);
++    }
+   }
+ 
+-  // close the GEM handles now: the fb holds its own references, and the
+-  // dedup entry drops with them, so a later importer of this dma-buf (the
+-  // screencap EGL import) solely owns a fresh handle instead of sharing ours
+   for (int i = 0; i < AV_DRM_MAX_PLANES; i++)
+   {
+     if (objectHandles[i])
+@@ -214,31 +350,8 @@
+   return fbId;
+ }
+ 
+-void CVideoLayerBridgeDRMPRIME::Configure(CVideoBufferDRMPRIME* buffer)
+-{
+-  // a new renderer generation brings a new buffer pool; old entries can never match again
+-  m_fbCache.InvalidateAll();
+-  for (uint32_t doomed : m_fbCache.Reap({m_fb_id, m_prev_fb_id}))
+-    drmModeRmFB(m_DRM->GetFileDescriptor(), doomed);
+-
+-  auto plane = m_DRM->GetVideoPlane();
+-  if (!plane)
+-    return;
+-
+-  const VideoPicture& picture = buffer->GetPicture();
+-
+-  std::optional<uint64_t> colorEncoding =
+-      plane->GetPropertyEnumValue("COLOR_ENCODING", GetColorEncoding(picture));
+-  if (colorEncoding)
+-    m_DRM->AddProperty(plane, "COLOR_ENCODING", colorEncoding.value());
+-
+-  std::optional<uint64_t> colorRange =
+-      plane->GetPropertyEnumValue("COLOR_RANGE", GetColorRange(picture));
+-  if (colorRange)
+-    m_DRM->AddProperty(plane, "COLOR_RANGE", colorRange.value());
+-}
+-
+-void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer, const CRect& destRect)
++void CVideoLayerBridgeDRMPRIME::SetVideoPlane(CVideoBufferDRMPRIME* buffer,
++                                               const CRect& destRect)
+ {
+   auto plane = m_DRM->GetVideoPlane();
+   if (!plane)
+@@ -253,6 +366,30 @@
+   m_DRM->AddProperty(plane, "SRC_Y", buffer->GetYOffset() << 16);
+   m_DRM->AddProperty(plane, "SRC_W", buffer->GetWidth() << 16);
+   m_DRM->AddProperty(plane, "SRC_H", buffer->GetHeight() << 16);
++  {
++    const AVDRMFrameDescriptor* desc =
++        buffer->AcquireDescriptor() ? buffer->GetDescriptor() : nullptr;
++    const uint64_t img = AfbcDiagImage(desc);
++    const uint64_t sig = AfbcDiagSignature(desc, buffer);
++    const uint64_t sigDrm = AFBC_DIAG::SignatureDrm(desc);
++    uint64_t dev = 0, ino = 0;
++
++    if (desc && desc->nb_objects > 0 && desc->nb_objects <= AV_DRM_MAX_PLANES)
++      AFBC_DIAG::Stat(desc->objects[0].fd, dev, ino);
++
++    if (AFBC_DIAG::ShouldLog(img))
++      CLog::Log(LOGWARNING,
++                "AFBC-DIAG-KODI plane img={} sig={:#018x} sig_drm={:#018x} "
++                "t_ns={} dev={} ino={} fb={} plane_id={} src_x={} src_y={} src_w={} src_h={} "
++                "objects={}",
++                img, sig, sigDrm, AFBC_DIAG::NowNs(), dev, ino, m_fb_id, plane->GetId(),
++                buffer->GetXOffset() << 16, buffer->GetYOffset() << 16,
++                buffer->GetWidth() << 16, buffer->GetHeight() << 16,
++                desc ? desc->nb_objects : 0);
++
++    buffer->ReleaseDescriptor();
++  }
++
+   m_DRM->AddProperty(plane, "CRTC_X", static_cast<int32_t>(destRect.x1) & ~1);
+   m_DRM->AddProperty(plane, "CRTC_Y", static_cast<int32_t>(destRect.y1) & ~1);
+   m_DRM->AddProperty(plane, "CRTC_W", (static_cast<uint32_t>(destRect.Width()) + 1) & ~1);
+--- a/xbmc/windowing/gbm/drm/DRMAtomic.h
++++ b/xbmc/windowing/gbm/drm/DRMAtomic.h
+@@ -55,6 +55,12 @@
+ 
+     drmModeAtomicReqPtr Get() const { return m_atomicRequest.get(); }
+ 
++    // Sonde C (diagnostic only): proprietes effectives de la requete soumise.
++    const std::map<CDRMObject*, std::map<uint32_t, uint64_t>>& GetItems() const
++    {
++      return m_atomicRequestItems;
++    }
++
+     bool AddProperty(CDRMObject* object, const char* name, uint64_t value);
+     void CacheProperties();
+     void LogAtomicRequest();
+--- a/xbmc/windowing/gbm/drm/DRMAtomic.cpp
++++ b/xbmc/windowing/gbm/drm/DRMAtomic.cpp
+@@ -14,6 +14,7 @@
+ #include "guilib/GUIComponent.h"
+ #include "guilib/GUIWindowManager.h"
+ #include "settings/Settings.h"
++#include "utils/AFbcDiagProbe.h"
+ #include "utils/log.h"
+ 
+ #include <chrono>
+@@ -149,13 +150,17 @@
+   if (CServiceBroker::GetLogging().CanLogComponent(LOGWINDOWING))
+     m_req->LogAtomicRequest();
+ 
+-  auto ret = drmModeAtomicCommit(m_fd, m_req->Get(), flags | DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
+-  if (ret < 0)
++  const int testRet =
++      drmModeAtomicCommit(m_fd, m_req->Get(), flags | DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
++  const int testErrno = testRet < 0 ? errno : 0;
++  bool afbcDiagFallback = false;
++  if (testRet < 0)
+   {
++    afbcDiagFallback = true;
+     CLog::LogF(LOGERROR,
+                "test commit failed: ({}) - falling back to last successful atomic "
+                "request",
+-               strerror(errno));
++               strerror(testErrno));
+ 
+     auto oldRequest = m_atomicRequestQueue.front().get();
+     CDRMAtomicRequest::LogAtomicDiff(m_req, oldRequest);
+@@ -166,7 +171,100 @@
+       AddProperty(outputPlane, "FB_ID", fb_id);
+   }
+ 
+-  ret = drmModeAtomicCommit(m_fd, m_req->Get(), flags, nullptr);
++  int ret = drmModeAtomicCommit(m_fd, m_req->Get(), flags, nullptr);
++  {
++    // Sonde C de diagnostic : TEST_ONLY, repli et propriétés de la requête soumise.
++    const int afbcDiagSavedErrno = errno;
++    const int afbcDiagErr = ret < 0 ? errno : 0;
++    const auto& items = m_req->GetItems();
++
++    const auto propertyValue = [&items](CDRMPlane* plane,
++                                        const char* name) -> std::optional<uint64_t> {
++      if (!plane)
++        return std::nullopt;
++
++      const uint32_t id = plane->GetPropertyId(name);
++      if (!id)
++        return std::nullopt;
++
++      const auto object = items.find(plane);
++      if (object == items.end())
++        return std::nullopt;
++
++      const auto property = object->second.find(id);
++      if (property == object->second.end())
++        return std::nullopt;
++
++      return property->second;
++    };
++
++    const auto videoFbValue = propertyValue(m_video_plane, "FB_ID");
++    const auto guiFbValue = propertyValue(m_gui_plane, "FB_ID");
++    const auto submittedFbValue = propertyValue(outputPlane, "FB_ID");
++    const auto videoSrcX = propertyValue(m_video_plane, "SRC_X");
++    const auto videoSrcY = propertyValue(m_video_plane, "SRC_Y");
++    const auto videoSrcW = propertyValue(m_video_plane, "SRC_W");
++    const auto videoSrcH = propertyValue(m_video_plane, "SRC_H");
++    const auto submittedSrcX = propertyValue(outputPlane, "SRC_X");
++    const auto submittedSrcY = propertyValue(outputPlane, "SRC_Y");
++    const auto submittedSrcW = propertyValue(outputPlane, "SRC_W");
++    const auto submittedSrcH = propertyValue(outputPlane, "SRC_H");
++
++    const uint64_t videoFb = videoFbValue.value_or(0);
++    const uint64_t guiFb = guiFbValue.value_or(0);
++    const uint64_t submittedFb = submittedFbValue.value_or(0);
++    const uint64_t img = AFBC_DIAG::ImageForFb(videoFb);
++
++    uint64_t sig = 14695981039346656037ULL;
++    sig = AFBC_DIAG::Mix(sig, static_cast<uint64_t>(videoLayer));
++    sig = AFBC_DIAG::Mix(sig, videoFb);
++    sig = AFBC_DIAG::Mix(sig, guiFb);
++    sig = AFBC_DIAG::Mix(sig, submittedFb);
++    sig = AFBC_DIAG::Mix(sig, videoSrcX.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, videoSrcY.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, videoSrcW.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, videoSrcH.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, submittedSrcX.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, submittedSrcY.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, submittedSrcW.value_or(0));
++    sig = AFBC_DIAG::Mix(sig, submittedSrcH.value_or(0));
++
++    uint64_t extra = 14695981039346656037ULL;
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(videoLayer));
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(afbcDiagErr));
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(testErrno));
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(testRet < 0));
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(afbcDiagFallback));
++    extra = AFBC_DIAG::Mix(extra, static_cast<uint64_t>(ret >= 0));
++    extra = AFBC_DIAG::Mix(
++        extra, static_cast<uint64_t>((flags & DRM_MODE_ATOMIC_NONBLOCK) != 0));
++
++    if (AFBC_DIAG::ShouldLog(img))
++      CLog::Log(
++          LOGWARNING,
++          "AFBC-DIAG-KODI commit img={} sig={:#018x} extra={:#018x} t_ns={} test_ret={} test_errno={} "
++          "fallback={} ret={} errno={} flags={:#x} videoLayer={} commit_fb_id={} gui_fb={} "
++          "video_fb={} video_plane_id={} gui_plane_id={} output_plane_id={} submitted_fb={} "
++          "video_src_x_present={} video_src_x={} video_src_y_present={} video_src_y={} "
++          "video_src_w_present={} video_src_w={} video_src_h_present={} video_src_h={} "
++          "submitted_src_x_present={} submitted_src_x={} submitted_src_y_present={} "
++          "submitted_src_y={} submitted_src_w_present={} submitted_src_w={} "
++          "submitted_src_h_present={} submitted_src_h={}",
++          img, sig, extra, AFBC_DIAG::NowNs(), testRet, testErrno, afbcDiagFallback, ret,
++          afbcDiagErr, static_cast<unsigned int>(flags), videoLayer, fb_id, guiFb, videoFb,
++          m_video_plane ? m_video_plane->GetId() : 0, m_gui_plane ? m_gui_plane->GetId() : 0,
++          outputPlane ? outputPlane->GetId() : 0, submittedFb,
++          videoSrcX.has_value(), videoSrcX.value_or(0),
++          videoSrcY.has_value(), videoSrcY.value_or(0),
++          videoSrcW.has_value(), videoSrcW.value_or(0),
++          videoSrcH.has_value(), videoSrcH.value_or(0),
++          submittedSrcX.has_value(), submittedSrcX.value_or(0),
++          submittedSrcY.has_value(), submittedSrcY.value_or(0),
++          submittedSrcW.has_value(), submittedSrcW.value_or(0),
++          submittedSrcH.has_value(), submittedSrcH.value_or(0));
++
++    errno = afbcDiagSavedErrno;
++  }
+   if (ret < 0)
+   {
+     CLog::LogF(LOGERROR, "atomic commit failed: {}", strerror(errno));

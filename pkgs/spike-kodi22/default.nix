@@ -84,6 +84,7 @@ in
     ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ./patches/0016-pool-rendu-12.patch
     ./patches/0017-drmprime-adddata-no-loop.patch
+    ./kodi22-patches/0022-diag-afbc-drm-descriptor.patch
   ];
 
   postPatch = (old.postPatch or "") + ''

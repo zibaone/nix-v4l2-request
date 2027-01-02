@@ -1,0 +1,354 @@
+--- a/libavutil/hwcontext_drm.h
++++ b/libavutil/hwcontext_drm.h
+@@ -147,6 +147,15 @@
+      * Array of layers in the frame.
+      */
+     AVDRMLayerDescriptor layers[AV_DRM_MAX_PLANES];
++    /**
++     * Identifiant de diagnostic propre à une image, utilisé pour corréler
++     * les sondes du couple FFmpeg v4l2-request / Kodi reconstruit ensemble.
++     * Ce couple initialise le champ à zéro avec av_buffer_allocz() avant de
++     * le renseigner. Les producteurs AV_PIX_FMT_DRM_PRIME externes ne sont
++     * pas tenus de l'initialiser : pour eux, zéro signifie identité inconnue
++     * et aucune sonde ne doit être émise ni budget consommé.
++     */
++    uint64_t diag_image_id;
+ } AVDRMFrameDescriptor;
+ 
+ /**
+--- a/libavcodec/v4l2_request.h
++++ b/libavcodec/v4l2_request.h
+@@ -90,8 +90,16 @@
+      * state belongs to the descriptor, not to a single queue_decode() call.
+      */
+     int capture_queued;
++    /* Diagnostic C only: magic tag and monotonic per-image identifier. */
++    uint64_t diag_magic;
++    uint64_t diag_image_id;
+ } V4L2RequestDescriptor;
+ 
++#define FF_V4L2_REQUEST_DIAG_MAGIC 0x4146424352494147ULL
++
++uint64_t ff_v4l2_request_diag_next_image_id(void);
++void ff_v4l2_request_diag_log_fifo_output(AVCodecContext *avctx, AVFrame *frame);
++
+ uint64_t ff_v4l2_request_get_capture_timestamp(AVFrame *frame);
+ 
+ int ff_v4l2_request_reset_frame(AVCodecContext *avctx, AVFrame *frame);
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -30,6 +30,9 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
++#include <pthread.h>
++#include <stdatomic.h>
++#include <time.h>
+ #include "libavutil/hwcontext.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/time.h"
+@@ -37,6 +40,235 @@
+ #include "internal.h"
+ #include "v4l2_request.h"
+ #include "v4l2_request_afbc.h"
++
++/* Sonde C de diagnostic : une décision partagée par image entre geometry,
++ * finalized et fifo. Le budget global compte les images distinctes retenues,
++ * ne se recrédite jamais lors de l'éviction d'un slot et permet plusieurs
++ * lignes de détail pour chaque image retenue. */
++#define AFBC_DIAG_SLOTS 64
++#define AFBC_DIAG_GLOBAL_CAP 96
++
++typedef struct AFBCDiagSlot {
++    uint64_t img;
++    int allow;
++    int used;
++} AFBCDiagSlot;
++
++static pthread_mutex_t afbc_diag_mutex = PTHREAD_MUTEX_INITIALIZER;
++static AFBCDiagSlot afbc_diag_slots[AFBC_DIAG_SLOTS];
++static unsigned afbc_diag_next;
++static unsigned afbc_diag_global;
++static _Atomic uint64_t afbc_diag_image_counter;
++
++uint64_t ff_v4l2_request_diag_next_image_id(void)
++{
++    uint64_t id = atomic_fetch_add_explicit(&afbc_diag_image_counter, 1,
++                                             memory_order_relaxed) + 1;
++    while (!id)
++        id = atomic_fetch_add_explicit(&afbc_diag_image_counter, 1,
++                                       memory_order_relaxed) + 1;
++    return id;
++}
++
++static uint64_t afbc_diag_mix(uint64_t hash, uint64_t value)
++{
++    return (hash ^ value) * 1099511628211ULL;
++}
++
++static int afbc_diag_clamp(int n)
++{
++    return n < 0 ? 0 : (n > AV_DRM_MAX_PLANES ? AV_DRM_MAX_PLANES : n);
++}
++
++static uint64_t afbc_diag_signature_drm(const AVDRMFrameDescriptor *desc)
++{
++    uint64_t sig = 14695981039346656037ULL;
++    int nb_objects = desc ? afbc_diag_clamp(desc->nb_objects) : 0;
++    int nb_layers = desc ? afbc_diag_clamp(desc->nb_layers) : 0;
++
++    sig = afbc_diag_mix(sig, desc ? (uint64_t)desc->nb_objects : 0);
++    for (int object = 0; desc && object < nb_objects; object++) {
++        sig = afbc_diag_mix(sig, (uint64_t)desc->objects[object].size);
++        sig = afbc_diag_mix(sig, (uint64_t)desc->objects[object].format_modifier);
++    }
++
++    sig = afbc_diag_mix(sig, desc ? (uint64_t)desc->nb_layers : 0);
++    for (int layer_index = 0; desc && layer_index < nb_layers; layer_index++) {
++        const AVDRMLayerDescriptor *layer = &desc->layers[layer_index];
++
++        sig = afbc_diag_mix(sig, (uint64_t)layer->format);
++        sig = afbc_diag_mix(sig, (uint64_t)layer->nb_planes);
++        for (int plane = 0; plane < afbc_diag_clamp(layer->nb_planes); plane++) {
++            sig = afbc_diag_mix(sig, (uint64_t)layer->planes[plane].object_index);
++            sig = afbc_diag_mix(sig, (uint64_t)layer->planes[plane].offset);
++            sig = afbc_diag_mix(sig, (uint64_t)layer->planes[plane].pitch);
++        }
++    }
++
++    return sig;
++}
++
++static uint64_t afbc_diag_signature(const AVDRMFrameDescriptor *desc, int width, int height,
++                                    size_t left, size_t top, size_t right, size_t bottom)
++{
++    uint64_t sig = afbc_diag_signature_drm(desc);
++
++    sig = afbc_diag_mix(sig, (uint64_t)width);
++    sig = afbc_diag_mix(sig, (uint64_t)height);
++    sig = afbc_diag_mix(sig, (uint64_t)left);
++    sig = afbc_diag_mix(sig, (uint64_t)top);
++    sig = afbc_diag_mix(sig, (uint64_t)right);
++    return afbc_diag_mix(sig, (uint64_t)bottom);
++}
++
++static int afbc_diag_should_log(uint64_t img)
++{
++    AFBCDiagSlot *slot = NULL;
++    int allow;
++
++    if (!img)
++        return 0;
++
++    pthread_mutex_lock(&afbc_diag_mutex);
++    for (unsigned i = 0; i < AFBC_DIAG_SLOTS; i++) {
++        if (afbc_diag_slots[i].used && afbc_diag_slots[i].img == img) {
++            slot = &afbc_diag_slots[i];
++            break;
++        }
++    }
++
++    if (slot) {
++        allow = slot->allow;
++    } else {
++        slot = &afbc_diag_slots[afbc_diag_next++ % AFBC_DIAG_SLOTS];
++        slot->img = img;
++        slot->used = 1;
++        slot->allow = afbc_diag_global < AFBC_DIAG_GLOBAL_CAP;
++        if (slot->allow)
++            afbc_diag_global++;
++        allow = slot->allow;
++    }
++
++    pthread_mutex_unlock(&afbc_diag_mutex);
++    return allow;
++}
++
++/* Vérifier la provenance et la taille avant toute lecture de diag_magic. */
++static V4L2RequestDescriptor *afbc_diag_v4l2_descriptor(AVCodecContext *avctx,
++                                                        AVFrame *frame)
++{
++    AVHWFramesContext *hwfc;
++    V4L2RequestDescriptor *req;
++
++    if (!avctx || !frame || !frame->hw_frames_ctx || !frame->hw_frames_ctx->data)
++        return NULL;
++
++    hwfc = (AVHWFramesContext *)frame->hw_frames_ctx->data;
++    if (hwfc->format != AV_PIX_FMT_DRM_PRIME ||
++        !hwfc->device_ctx || hwfc->device_ctx->type != AV_HWDEVICE_TYPE_DRM ||
++        !frame->buf[0] || frame->buf[0]->size < sizeof(V4L2RequestDescriptor) ||
++        !avctx->hw_frames_ctx || (AVHWFramesContext *)avctx->hw_frames_ctx->data != hwfc)
++        return NULL;
++
++    req = (V4L2RequestDescriptor *)frame->data[0];
++    if (!req || req->diag_magic != FF_V4L2_REQUEST_DIAG_MAGIC)
++        return NULL;
++
++    return req;
++}
++
++static void afbc_diag_log(AVCodecContext *avctx, const char *stage, AVFrame *frame,
++                          V4L2RequestDescriptor *req, int with_desc)
++{
++    const AVDRMFrameDescriptor *desc;
++    struct stat st;
++    struct timespec ts;
++    uint64_t dev = 0, ino = 0;
++    uint64_t sig, sig_drm;
++    int stat_ret = -1;
++
++    if (!req || !req->diag_image_id)
++        return;
++
++    desc = with_desc ? &req->drm : NULL;
++    sig_drm = afbc_diag_signature_drm(desc);
++    sig = afbc_diag_signature(desc, frame->width, frame->height, frame->crop_left,
++                              frame->crop_top, frame->crop_right, frame->crop_bottom);
++    if (req->capture.fd >= 0)
++        stat_ret = fstat(req->capture.fd, &st);
++    if (stat_ret == 0) {
++        dev = (uint64_t)st.st_dev;
++        ino = (uint64_t)st.st_ino;
++    }
++
++    if (!afbc_diag_should_log(req->diag_image_id))
++        return;
++
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    av_log(avctx, AV_LOG_WARNING,
++           "AFBC-DIAG-DESC %s img=%llu sig=0x%016llx sig_drm=0x%016llx "
++           "t_ns=%lld dev=%llu ino=%llu fstat=%d frame=%dx%d crop=%zu,%zu,%zu,%zu "
++           "threads=%d req=%d capture_fd=%d nb_objects=%d nb_layers=%d\n",
++           stage, (unsigned long long)req->diag_image_id, (unsigned long long)sig,
++           (unsigned long long)sig_drm,
++           (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec,
++           (unsigned long long)dev, (unsigned long long)ino, stat_ret,
++           frame->width, frame->height, frame->crop_left, frame->crop_top,
++           frame->crop_right, frame->crop_bottom, avctx->active_thread_type,
++           req->request_fd, req->capture.fd,
++           desc ? desc->nb_objects : 0, desc ? desc->nb_layers : 0);
++
++    if (desc && desc->nb_layers > 0 && desc->nb_layers <= AV_DRM_MAX_PLANES) {
++        const AVDRMLayerDescriptor *layer = &desc->layers[0];
++
++        av_log(avctx, AV_LOG_WARNING,
++               "AFBC-DIAG-DESC %s img=%llu sig=0x%016llx sig_drm=0x%016llx "
++               "fourcc=0x%x planes=%d objects=%d\n",
++               stage, (unsigned long long)req->diag_image_id, (unsigned long long)sig,
++               (unsigned long long)sig_drm, layer->format, layer->nb_planes,
++               desc->nb_objects);
++
++        for (int plane = 0; plane < afbc_diag_clamp(layer->nb_planes); plane++) {
++            int object = layer->planes[plane].object_index;
++
++            if (object < 0 || object >= desc->nb_objects || object >= AV_DRM_MAX_PLANES)
++                continue;
++            av_log(avctx, AV_LOG_WARNING,
++                   "AFBC-DIAG-DESC %s img=%llu sig=0x%016llx sig_drm=0x%016llx "
++                   "plane=%d obj=%d offset=%lld pitch=%zu\n",
++                   stage, (unsigned long long)req->diag_image_id, (unsigned long long)sig,
++                   (unsigned long long)sig_drm, plane, object,
++                   (long long)layer->planes[plane].offset,
++                   (size_t)layer->planes[plane].pitch);
++        }
++
++        for (int object = 0; object < afbc_diag_clamp(desc->nb_objects); object++) {
++            struct stat object_stat;
++            int object_stat_ret = desc->objects[object].fd >= 0
++                                      ? fstat(desc->objects[object].fd, &object_stat)
++                                      : -1;
++
++            av_log(avctx, AV_LOG_WARNING,
++                   "AFBC-DIAG-DESC %s img=%llu sig=0x%016llx sig_drm=0x%016llx "
++                   "object=%d fd=%d fstat=%d dev=%llu ino=%llu size=%lld modifier=0x%llx\n",
++                   stage, (unsigned long long)req->diag_image_id, (unsigned long long)sig,
++                   (unsigned long long)sig_drm, object, desc->objects[object].fd,
++                   object_stat_ret,
++                   object_stat_ret == 0 ? (unsigned long long)object_stat.st_dev : 0ULL,
++                   object_stat_ret == 0 ? (unsigned long long)object_stat.st_ino : 0ULL,
++                   (long long)desc->objects[object].size,
++                   (unsigned long long)desc->objects[object].format_modifier);
++        }
++    }
++}
++
++void ff_v4l2_request_diag_log_fifo_output(AVCodecContext *avctx, AVFrame *frame)
++{
++    V4L2RequestDescriptor *req = afbc_diag_v4l2_descriptor(avctx, frame);
++
++    if (req)
++        afbc_diag_log(avctx, "fifo", frame, req, 1);
++}
+ /*
+  * AFBC capture formats. The fourccs are defined by the Allwinner media series
+  * in include/uapi/linux/videodev2.h; the linux-headers a distribution ships
+@@ -462,6 +694,8 @@
+     frame->crop_right  = geo.crop_right;
+     frame->crop_bottom = geo.crop_bottom;
+ 
++    afbc_diag_log(avctx, "geometry", frame, afbc_diag_v4l2_descriptor(avctx, frame), 0);
++
+     av_log(avctx, AV_LOG_DEBUG,
+            "%s: AFBC capture %dx%d surface %d, picture %dx%d, crop_left=%zu crop_top=%zu crop_right=%zu crop_bottom=%zu\n",
+            __func__, capture_w, capture_h, surface_h, frame->width, frame->height,
+@@ -491,6 +725,13 @@
+     if (ctx->failed)
+         return AVERROR_INVALIDDATA;
+ 
++    /* Sonde C (diagnostic only): identifiant monotone par image, attache au
++     * descripteur et propage au descripteur DRM partage avec Kodi. */
++    if (first_slice && req->diag_magic == FF_V4L2_REQUEST_DIAG_MAGIC) {
++        req->diag_image_id = ff_v4l2_request_diag_next_image_id();
++        req->drm.diag_image_id = req->diag_image_id;
++    }
++
+     /*
+      * CAPTURE is queued on the first slice and stays queued across the
+      * intermediate slices; the last slice dequeues it. Refuse to reuse a
+@@ -669,6 +910,11 @@
+         /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
+         v4l2_request_set_afbc_frame_geometry(avctx, frame);
+         ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
++        if (ret >= 0) {
++            /* Sonde C (diagnostic only): descripteur DRM finalise de l'image. */
++            req->drm.diag_image_id = req->diag_image_id;
++            afbc_diag_log(avctx, "finalized", frame, req, 1);
++        }
+         if (ret < 0) {
+             ctx->failed = 1;
+             v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);
+@@ -1758,6 +2004,9 @@
+     req->capture.fd = -1;
+     req->capture.fd_plane1 = -1;
+     req->capture_queued = 0;
++    req->diag_magic = FF_V4L2_REQUEST_DIAG_MAGIC;
++    req->diag_image_id = 0;
++    req->drm.diag_image_id = 0;
+ 
+     /* En etat terminal, fournir un descripteur inerte (sans ioctl) pour que
+      * start_frame soit atteint et puisse declencher la reprise sur le IDR ;
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -58,6 +58,9 @@
+ #include "hevc.h"
+ #include "parse.h"
+ #include "hevcdec.h"
++#if CONFIG_V4L2_REQUEST
++#include "libavcodec/v4l2_request.h"
++#endif
+ 
+ static const uint8_t hevc_pel_weight[65] = { [2] = 0, [4] = 1, [6] = 2, [8] = 3, [12] = 4, [16] = 5, [24] = 6, [32] = 7, [48] = 8, [64] = 9 };
+ 
+@@ -3891,6 +3894,11 @@
+ 
+ do_output:
+     if (av_container_fifo_read(s->output_fifo, frame, 0) >= 0) {
++#if CONFIG_V4L2_REQUEST
++        /* Sonde C (diagnostic only): releve le tuple AVFrame a la sortie FIFO,
++         * sans modifier la geometrie ni l'ordre des images. */
++        ff_v4l2_request_diag_log_fifo_output(avctx, frame);
++#endif
+         if (!(avctx->export_side_data & AV_CODEC_EXPORT_DATA_FILM_GRAIN))
+             av_frame_remove_side_data(frame, AV_FRAME_DATA_FILM_GRAIN_PARAMS);
+ 
