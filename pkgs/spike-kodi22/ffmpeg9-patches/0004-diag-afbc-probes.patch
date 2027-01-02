@@ -1,0 +1,133 @@
+--- a/libavcodec/v4l2_request.c
++++ b/libavcodec/v4l2_request.c
+@@ -394,6 +394,16 @@
+  * la hauteur S_FMT, sinon les dernieres lignes sont coupees et le plan afbc
+  * non aligne affiche des stries. Sans selection, on garde le S_FMT.
+  */
++static int afbc_diag_n = 0;
++static int afbc_diag_last = -1;
++#define AFBC_DIAG(cond, ...) do { \
++    int _state = (cond); \
++    if (afbc_diag_n < 24 || _state != afbc_diag_last) { \
++        afbc_diag_last = _state; afbc_diag_n++; \
++        av_log(NULL, AV_LOG_WARNING, "AFBC-DIAG " __VA_ARGS__); \
++    } \
++} while (0)
++
+ static void v4l2_request_afbc_selection(V4L2RequestContext *ctx,
+                                         int *top, int *bounds_h)
+ {
+@@ -402,12 +412,21 @@
+         .target = V4L2_SEL_TGT_COMPOSE,
+     };
+ 
+-    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0)
++    int rc = ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel);
++    int err = errno;
++    AFBC_DIAG(4, "COMPOSE fd=%d type=%u rc=%d errno=%d l=%u t=%d w=%u h=%u\n",
++              ctx->video_fd, sel.type, rc, rc < 0 ? err : 0,
++              sel.r.left, (int)sel.r.top, sel.r.width, sel.r.height);
++    if (rc >= 0)
+         *top = sel.r.top > 0 ? sel.r.top : 0;
+ 
+     sel.target = V4L2_SEL_TGT_COMPOSE_BOUNDS;
+-    if (ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel) >= 0 &&
+-        sel.r.height > (unsigned int)*bounds_h)
++    rc = ioctl(ctx->video_fd, VIDIOC_G_SELECTION, &sel);
++    err = errno;
++    AFBC_DIAG(5, "COMPOSE_BOUNDS fd=%d type=%u rc=%d errno=%d l=%u t=%d w=%u h=%u\n",
++              ctx->video_fd, sel.type, rc, rc < 0 ? err : 0,
++              sel.r.left, (int)sel.r.top, sel.r.width, sel.r.height);
++    if (rc >= 0 && sel.r.height > (unsigned int)*bounds_h)
+         *bounds_h = sel.r.height;
+ }
+ 
+@@ -419,6 +438,16 @@
+     int capture_w, capture_h;
+     int surface_h, picture_top = 0;
+     int afbc = 0;
++
++    AFBC_DIAG(1, "enter fd=%d type=%u fmt=0x%x capture=%ux%u visible=%dx%d coded=%dx%d\n",
++              ctx->video_fd, ctx->format.type,
++              V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)
++                  ? ctx->format.fmt.pix_mp.pixelformat : ctx->format.fmt.pix.pixelformat,
++              V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)
++                  ? ctx->format.fmt.pix_mp.width : ctx->format.fmt.pix.width,
++              V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)
++                  ? ctx->format.fmt.pix_mp.height : ctx->format.fmt.pix.height,
++              avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
+         pixelformat = ctx->format.fmt.pix_mp.pixelformat;
+@@ -440,18 +469,29 @@
+             break;
+         }
+     }
++    AFBC_DIAG(2, "filter afbc=%d fourcc=0x%x\n", afbc, pixelformat);
+     if (!afbc)
+         return;
+ 
+     surface_h = capture_h;
+     v4l2_request_afbc_selection(ctx, &picture_top, &surface_h);
++    AFBC_DIAG(6, "selection_out picture_top=%d surface_h=%d capture=%dx%d visible=%dx%d coded=%dx%d\n",
++              picture_top, surface_h, capture_w, capture_h,
++              avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
+ 
+     if (!v4l2_request_afbc_geometry(capture_w, surface_h,
+-                                    avctx->width, avctx->height, &geo))
++                                    avctx->width, avctx->height, &geo)) {
++        AFBC_DIAG(7, "geometry REJETEE capture=%dx%d surface_h=%d top=%d visible=%dx%d coded=%dx%d\n",
++                  capture_w, capture_h, surface_h, picture_top,
++                  avctx->width, avctx->height, avctx->coded_width, avctx->coded_height);
+         return;
++    }
+ 
+     geo.crop_top = picture_top;
+     geo.crop_bottom = surface_h - picture_top - avctx->height;
++    AFBC_DIAG(8, "geometry OK surface=%dx%d top=%d crop_l=%d t=%d r=%d b=%d\n",
++              geo.width, geo.height, picture_top,
++              geo.crop_left, geo.crop_top, geo.crop_right, geo.crop_bottom);
+     if (geo.crop_bottom < 0)
+         geo.crop_bottom = 0;
+ 
+@@ -459,6 +499,9 @@
+     frame->height      = geo.height;
+     frame->crop_left   = geo.crop_left;
+     frame->crop_top    = geo.crop_top;
++    AFBC_DIAG(9, "frame dims=%dx%d crop_l=%zu t=%zu r=%zu b=%zu fmt=%u\n",
++              frame->width, frame->height, frame->crop_left, frame->crop_top,
++              frame->crop_right, frame->crop_bottom, frame->format);
+     frame->crop_right  = geo.crop_right;
+     frame->crop_bottom = geo.crop_bottom;
+ 
+@@ -665,10 +708,30 @@
+         return AVERROR_INVALIDDATA;
+     }
+ 
++    AFBC_DIAG(10, "queue_decode last_slice=%d frame=%p\n", last_slice, (void *)frame);
+     if (last_slice) {
+         /* Le crop ne concerne que l'image AFBC, jamais le tampon lineaire. */
+         v4l2_request_set_afbc_frame_geometry(avctx, frame);
+         ret = v4l2_request_set_drm_descriptor(avctx, ctx, req, &ctx->format);
++        AFBC_DIAG(11, "drm_descriptor ret=%d layer_fmt=0x%x modifier=0x%llx frame_crop_t=%zu\n",
++                  ret, req->drm.layers[0].format,
++                  (unsigned long long)req->drm.objects[0].format_modifier,
++                  frame ? frame->crop_top : (size_t)-1);
++        /* Sonde minimale : (dev, ino) du DMA-BUF pour correlier FFmpeg et Kodi. */
++        static int afbc_diag_min_n = 0;
++        if (afbc_diag_min_n++ < 200 && ret >= 0 && frame) {
++            struct stat st;
++            if (fstat(req->capture.fd, &st) == 0)
++                av_log(NULL, AV_LOG_WARNING,
++                       "AFBC-MIN FFMPEG dev=%u:%u ino=%llu fourcc=0x%x modifier=0x%llx "
++                       "objs=%d obj0_size=%zu dims=%dx%d crop=%zu+%zu+%zu+%zu pts=%lld\n",
++                       major(st.st_dev), minor(st.st_dev), (unsigned long long)st.st_ino,
++                       req->drm.layers[0].format,
++                       (unsigned long long)req->drm.objects[0].format_modifier,
++                       req->drm.nb_objects, (size_t)req->drm.objects[0].size,
++                       frame->width, frame->height, frame->crop_left, frame->crop_top,
++                       frame->crop_right, frame->crop_bottom, (long long)frame->pts);
++        }
+         if (ret < 0) {
+             ctx->failed = 1;
+             v4l2_request_stop_streaming(avctx, ctx, AV_LOG_DEBUG);

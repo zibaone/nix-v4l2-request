@@ -84,6 +84,8 @@ in
     ./patches/0015-drmprime-ne-pas-epingle-le-buffer.patch
     ./patches/0016-pool-rendu-12.patch
     ./patches/0017-drmprime-adddata-no-loop.patch
+    # Sondes AFBC-DIAG minimales bornees (branche diag, non promue), en dernier.
+    ./kodi22-patches/0022-diag-afbc-srcy.patch
   ];
 
   postPatch = (old.postPatch or "") + ''

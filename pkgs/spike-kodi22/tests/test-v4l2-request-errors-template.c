@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -76,7 +78,7 @@ static int ff_v4l2_request_frame_params(AVCodecContext *avctx, AVBufferRef *hw_f
     hwfc->pool = &spare_pool;
     return 0;
 }
-typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; AVBufferRef *hw_frames_ctx; } AVFrame;
+typedef struct AVFrame { uint8_t *data[8]; AVBufferRef *buf[8]; int format; AVBufferRef *hw_frames_ctx; int width; int height; size_t crop_left; size_t crop_top; size_t crop_right; size_t crop_bottom; int64_t pts; } AVFrame;
 
 enum AVHWDeviceType { AV_HWDEVICE_TYPE_DRM = 0 };
 static int ff_decode_get_hw_frames_ctx(AVCodecContext *avctx, enum AVHWDeviceType type)

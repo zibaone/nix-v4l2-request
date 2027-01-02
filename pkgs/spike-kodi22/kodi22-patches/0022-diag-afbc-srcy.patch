@@ -1,0 +1,76 @@
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp
+@@ -1,3 +1,4 @@
++#include "utils/log.h"
+ /*
+  *  Copyright (C) 2017-2018 Team Kodi
+  *  This file is part of Kodi - https://kodi.tv
+@@ -561,6 +562,14 @@
+   pVideoPicture->m_yOffset = m_pFrame->crop_top;
+   pVideoPicture->m_rightOffset = m_pFrame->crop_right;
+   pVideoPicture->m_bottomOffset = m_pFrame->crop_bottom;
++  static int afbc_diag_frame_n = 0;
++  if (afbc_diag_frame_n++ < 24) {
++    CLog::Log(LOGWARNING, "AFBC-DIAG KODI frame dims={}x{} crop_l={} t={} r={} b={} pixfmt={}",
++            pVideoPicture->iWidth, pVideoPicture->iHeight,
++            pVideoPicture->m_xOffset, pVideoPicture->m_yOffset,
++            pVideoPicture->m_rightOffset, pVideoPicture->m_bottomOffset,
++            m_pFrame->format);
++  }
+ 
+   double aspect_ratio = 0;
+   AVRational pixel_aspect = m_pFrame->sample_aspect_ratio;
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/VideoLayerBridgeDRMPRIME.cpp
+@@ -1,3 +1,4 @@
++#include "utils/log.h"
+ /*
+  *  Copyright (C) 2017-2018 Team Kodi
+  *  This file is part of Kodi - https://kodi.tv
+@@ -15,6 +16,8 @@
+ #include "windowing/gbm/drm/DRMAtomic.h"
+ 
+ #include <poll.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <unistd.h>
+ 
+ #include <utility>
+@@ -178,6 +181,24 @@
+     if (modifier[0] && modifier[0] != DRM_FORMAT_MOD_INVALID)
+       flags = DRM_MODE_FB_MODIFIERS;
+ 
++  /* Sonde minimale : (dev, ino) du DMA-BUF pour correlier Kodi et FFmpeg. */
++  static int afbc_diag_min_n = 0;
++  if (afbc_diag_min_n++ < 200 && descriptor->nb_objects > 0 && descriptor->objects[0].fd >= 0)
++  {
++    struct stat st;
++    if (fstat(descriptor->objects[0].fd, &st) == 0)
++    {
++      const VideoPicture& picture = buffer->GetPicture();
++      CLog::Log(LOGWARNING,
++                "AFBC-MIN KODI dev={}:{} ino={} fourcc=0x{:x} modifier=0x{:x} objs={} obj0_size={} "
++                "dims={}x{} crop={}+{}+{}+{} pts={}",
++                major(st.st_dev), minor(st.st_dev), static_cast<uint64_t>(st.st_ino),
++                descriptor->layers[0].format, descriptor->objects[0].format_modifier,
++                descriptor->nb_objects, descriptor->objects[0].size,
++                picture.iWidth, picture.iHeight, picture.m_xOffset, picture.m_yOffset,
++                picture.m_rightOffset, picture.m_bottomOffset, picture.pts);
++    }
++  }
+     // add the video frame FB
+     // Le tampon decode couvre la zone codee entiere : on ajoute les quatre
+     // marges de crop a la taille visible avant de creer le framebuffer.
+@@ -251,6 +272,12 @@
+   m_DRM->AddProperty(plane, "CRTC_ID", m_DRM->GetCrtc()->GetCrtcId());
+   m_DRM->AddProperty(plane, "SRC_X", buffer->GetXOffset() << 16);
+   m_DRM->AddProperty(plane, "SRC_Y", buffer->GetYOffset() << 16);
++  static int afbc_diag_plane_n = 0;
++  if (afbc_diag_plane_n++ < 24) {
++    CLog::Log(LOGWARNING, "AFBC-DIAG KODI SRC_Y={} offset={} fb={} w={} h={}",
++            buffer->GetYOffset() << 16, buffer->GetYOffset(), m_fb_id,
++            buffer->GetWidth(), buffer->GetHeight());
++  }
+   m_DRM->AddProperty(plane, "SRC_W", buffer->GetWidth() << 16);
+   m_DRM->AddProperty(plane, "SRC_H", buffer->GetHeight() << 16);
+   m_DRM->AddProperty(plane, "CRTC_X", static_cast<int32_t>(destRect.x1) & ~1);

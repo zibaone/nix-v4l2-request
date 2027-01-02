@@ -37,6 +37,8 @@ let
       ./ffmpeg9-patches/0001-v4l2-request-ffmpeg-9.0.2.patch
       ./ffmpeg9-patches/0002-hevc-dpb-null-guard.patch
       ./ffmpeg9-patches/0003-v4l2-request-idr-recovery.patch
+      # Sondes AFBC-DIAG minimales bornees (branche diag, non promue), en dernier.
+      ./ffmpeg9-patches/0004-diag-afbc-probes.patch
     ];
     # Deux options du configure de nixpkgs 8.1.2 ont disparu en 9.0.2
     # (`--disable-libcelt` annonce "Unknown option" par ./configure).
